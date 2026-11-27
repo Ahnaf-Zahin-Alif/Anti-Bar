@@ -8,6 +8,9 @@ pub mod spotlight;
 pub mod system_panels;
 pub mod win_hook;
 
+#[cfg(feature = "tauri-app")]
+mod tauri_app {
+use super::*;
 use config::{load_config, save_config, AppConfig};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -85,14 +88,27 @@ async fn update_config(app: AppHandle, state: State<'_, AppState>, mut new_confi
         .await
         .map_err(|e| e.to_string())??;
     let _ = app.emit("antibar://config-changed", &new_config);
-    sync_notch_window(&app, new_config.notch_enabled);
-    if let Some(notch) = app.get_webview_window("notch") {
-        position_top_center(&app, &notch, 470.0);
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP};
+        if let Ok(hwnd) = FindWindowW(w!("AntiBarNativeTrayHostClass"), None) {
+            if !hwnd.0.is_null() {
+                let _ = PostMessageW(hwnd, WM_APP + 2, WPARAM(0), LPARAM(0));
+            }
+        }
     }
-    win_hook::set_win_key_hook_enabled(&app, new_config.use_win_key_for_launchpad);
-    dock_win::set_windows_taskbar_hidden(new_config.hide_windows_taskbar);
-    apply_dock_geometry(&app, None, None, new_config.hide_windows_taskbar);
-    native_ui::sync_native_widgets(&new_config);
+    if app.get_webview_window("dock").is_some() {
+        sync_notch_window(&app, new_config.notch_enabled);
+        if let Some(notch) = app.get_webview_window("notch") {
+            position_top_center(&app, &notch, 470.0);
+        }
+        win_hook::set_win_key_hook_enabled(&app, new_config.use_win_key_for_launchpad);
+        dock_win::set_windows_taskbar_hidden(new_config.hide_windows_taskbar);
+        apply_dock_geometry(&app, None, None, new_config.hide_windows_taskbar);
+        native_ui::sync_native_widgets(&new_config);
+    }
     Ok(new_config)
 }
 
@@ -974,8 +990,36 @@ impl Drop for TaskbarRestoreGuard {
     }
 }
 
+enum TauriLaunchMode {
+    DelegateNative(std::path::PathBuf),
+    SettingsOnly,
+    LegacyHost,
+}
+
+fn resolve_launch_mode(args: &[String], exe_dir: Option<&std::path::Path>) -> TauriLaunchMode {
+    if args.iter().any(|a| a == "--settings") {
+        return TauriLaunchMode::SettingsOnly;
+    }
+    if let Some(dir) = exe_dir {
+        let native_exe = dir.join("anti-bar-native.exe");
+        if native_exe.exists() {
+            return TauriLaunchMode::DelegateNative(native_exe);
+        }
+    }
+    TauriLaunchMode::LegacyHost
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let exe_path = std::env::current_exe().ok();
+    let mode = resolve_launch_mode(&args, exe_path.as_deref().and_then(|p| p.parent()));
+    let settings_mode = matches!(mode, TauriLaunchMode::SettingsOnly);
+    if let TauriLaunchMode::DelegateNative(native_exe) = mode {
+        let _ = std::process::Command::new(native_exe).spawn();
+        return;
+    }
+
     #[cfg(windows)]
     let _singleton_guard = unsafe {
         use windows::core::w;
@@ -989,7 +1033,9 @@ pub fn run() {
         m
     };
 
-    dock_win::restore_taskbar_if_orphaned();
+    if !settings_mode {
+        dock_win::restore_taskbar_if_orphaned();
+    }
 
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -1067,6 +1113,18 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            if settings_mode {
+                if let Some(w) = app.get_webview_window("settings") {
+                    let app_h = handle.clone();
+                    w.on_window_event(move |ev| {
+                        if let tauri::WindowEvent::Destroyed = ev {
+                            dock_win::trim_process_tree_memory();
+                            app_h.exit(0);
+                        }
+                    });
+                }
+                return Ok(());
+            }
 
             dock_win::set_windows_taskbar_hidden(hide_taskbar_on_start);
             if let Some(dock) = app.get_webview_window("dock") {
@@ -1159,3 +1217,7 @@ pub fn run() {
             }
         });
 }
+}
+
+#[cfg(feature = "tauri-app")]
+pub use tauri_app::*;

@@ -7,25 +7,27 @@ import { STRINGS } from "../i18n";
 import { isValidHttpsUrl } from "../utils";
 
 type Tab = "appearance" | "dock" | "notch" | "widgets" | "behavior";
+type SaveState =
+  | { kind: "idle" }
+  | { kind: "debouncing"; timer: number; next: AppConfig };
 
 export function SettingsWindow() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [tab, setTab] = useState<Tab>("appearance");
   const [feedStatus, setFeedStatus] = useState<string>("");
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
-  const saveTimer = useRef<number | null>(null);
-  const pendingConfig = useRef<AppConfig | null>(null);
+  const saveState = useRef<SaveState>({ kind: "idle" });
 
   useEffect(() => {
     invoke<AppConfig>("get_config").then(setConfig).catch(() => {});
     invoke<MonitorInfo[]>("get_monitors").then(setMonitors).catch(() => {});
     const unlistenCfg = listen<AppConfig>("antibar://config-changed", (e) => setConfig(e.payload));
     return () => {
-      if (saveTimer.current) {
-        window.clearTimeout(saveTimer.current);
-        if (pendingConfig.current) {
-          invoke("update_config", { newConfig: pendingConfig.current }).catch(() => {});
-        }
+      if (saveState.current.kind === "debouncing") {
+        window.clearTimeout(saveState.current.timer);
+        const pending = saveState.current.next;
+        saveState.current = { kind: "idle" };
+        invoke("update_config", { newConfig: pending }).catch(() => {});
       }
       unlistenCfg.then((u) => u());
     };
@@ -35,15 +37,17 @@ export function SettingsWindow() {
     if (!config) return;
     const next = { ...config, ...partial };
     setConfig(next);
-    pendingConfig.current = next;
-    if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => {
-      const target = pendingConfig.current;
-      pendingConfig.current = null;
-      if (target) {
+    if (saveState.current.kind === "debouncing") {
+      window.clearTimeout(saveState.current.timer);
+    }
+    const timer = window.setTimeout(() => {
+      if (saveState.current.kind === "debouncing") {
+        const target = saveState.current.next;
+        saveState.current = { kind: "idle" };
         invoke("update_config", { newConfig: target }).catch(console.error);
       }
     }, 70);
+    saveState.current = { kind: "debouncing", timer, next };
   };
 
   if (!config) return null;

@@ -400,4 +400,66 @@ mod tests {
         config::sanitize_config(&mut cfg);
         assert_eq!(cfg.monitor_mode, "primary");
     }
+
+    #[test]
+    fn taskbar_state_and_native_spotlight_case() {
+        let state = dock_win::PersistedTaskbarState {
+            abm_state: 0,
+            stuck_rects3_byte8: Some(0x02),
+            work_areas: vec![dock_win::SavedMonitorWorkArea {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1032,
+            }],
+        };
+        let json = serde_json::to_string(&state).expect("serialize taskbar state");
+        let parsed: dock_win::PersistedTaskbarState =
+            serde_json::from_str(&json).expect("deserialize taskbar state");
+        assert_eq!(parsed, state);
+        assert_eq!(dock_win::apply_autohide_bit(0x72, true), 0x71);
+        assert_eq!(dock_win::apply_autohide_bit(0x71, false), 0x72);
+
+        let apps = vec![spotlight::SpotlightEntry {
+            id: "edge".into(),
+            name: "Microsoft Edge".into(),
+            subtitle: "Browser".into(),
+            kind: "app".into(),
+            path: "msedge.exe".into(),
+            icon_data_url: None,
+        }];
+        assert_eq!(
+            spotlight::filter_spotlight_entries(&apps, &"EdGe".to_ascii_lowercase(), 7).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn explicit_state_machines_win_hook_and_cli() {
+        use anti_bar_lib::win_hook::{transition_win_tap, WinTapState};
+
+        let (s1, t1) = transition_win_tap(WinTapState::Idle, true, true, false);
+        assert_eq!((s1, t1), (WinTapState::WinHeldAlone, false));
+        let (s2, t2) = transition_win_tap(s1, true, false, true);
+        assert_eq!((s2, t2), (WinTapState::Idle, true));
+
+        let (s3, _) = transition_win_tap(WinTapState::WinHeldAlone, false, true, false);
+        assert_eq!(s3, WinTapState::WinComboUsed);
+        let (s4, t4) = transition_win_tap(s3, true, false, true);
+        assert_eq!((s4, t4), (WinTapState::Idle, false));
+
+        #[cfg(windows)]
+        {
+            use anti_bar_lib::native_ui::{parse_native_cli_mode, NativeCliMode};
+            assert_eq!(
+                parse_native_cli_mode(&["exe".into(), "--taskbar-watchdog".into(), "42".into()]),
+                NativeCliMode::Watchdog(42)
+            );
+            assert_eq!(
+                parse_native_cli_mode(&["exe".into(), "--restore-taskbar".into()]),
+                NativeCliMode::RestoreTaskbar
+            );
+            assert_eq!(parse_native_cli_mode(&["exe".into()]), NativeCliMode::RunHost);
+        }
+    }
 }

@@ -702,29 +702,200 @@ pub fn empty_recycle_bin() -> Result<(), String> {
     }
 }
 
-static TASKBAR_HIDDEN_BY_US: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskbarState {
+    SystemDefault,
+    HiddenNoWatchdog,
+    HiddenWithWatchdog,
+}
 
-type SavedWorkArea = (i32, i32, i32, i32);
-static ORIGINAL_WORK_AREA: OnceLock<Mutex<Option<SavedWorkArea>>> = OnceLock::new();
+static TASKBAR_STATE: OnceLock<Mutex<TaskbarState>> = OnceLock::new();
 
-fn taskbar_marker_path() -> std::path::PathBuf {
-    crate::config::app_data_dir().join(".taskbar_hidden")
+fn taskbar_state_lock() -> &'static Mutex<TaskbarState> {
+    TASKBAR_STATE.get_or_init(|| Mutex::new(TaskbarState::SystemDefault))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedMonitorWorkArea {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedTaskbarState {
+    pub abm_state: usize,
+    pub stuck_rects3_byte8: Option<u8>,
+    pub work_areas: Vec<SavedMonitorWorkArea>,
+}
+
+pub fn apply_autohide_bit(byte8: u8, hidden: bool) -> u8 {
+    if hidden {
+        (byte8 & !0x03) | 0x01
+    } else {
+        (byte8 & !0x03) | 0x02
+    }
+}
+
+fn taskbar_restore_path() -> std::path::PathBuf {
+    crate::config::app_data_dir().join("taskbar_restore.json")
 }
 
 #[cfg(windows)]
-pub fn set_windows_taskbar_hidden(hidden: bool) {
-    use std::sync::atomic::Ordering;
+fn read_stuck_rects3_byte8() -> Option<u8> {
     use windows::core::w;
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE,
+    };
+    unsafe {
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StuckRects3"),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        let mut buf = [0u8; 64];
+        let mut len = buf.len() as u32;
+        let mut ty = REG_VALUE_TYPE::default();
+        let ok = RegQueryValueExW(
+            hkey,
+            w!("Settings"),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if ok && len > 8 {
+            Some(buf[8])
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn write_stuck_rects3_byte8(val: u8) {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY_CURRENT_USER,
+        KEY_READ, KEY_WRITE, REG_BINARY, REG_VALUE_TYPE,
+    };
+    unsafe {
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StuckRects3"),
+            0,
+            KEY_READ | KEY_WRITE,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let mut buf = [0u8; 64];
+        let mut len = buf.len() as u32;
+        let mut ty = REG_VALUE_TYPE::default();
+        if RegQueryValueExW(
+            hkey,
+            w!("Settings"),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr()),
+            Some(&mut len),
+        )
+        .is_ok()
+            && len > 8
+        {
+            buf[8] = val;
+            let _ = RegSetValueExW(
+                hkey,
+                w!("Settings"),
+                0,
+                REG_BINARY,
+                Some(&buf[..len as usize]),
+            );
+        }
+        let _ = RegCloseKey(hkey);
+    }
+    let wide: Vec<u16> = "TraySettings\0".encode_utf16().collect();
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+        };
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            windows::Win32::Foundation::WPARAM(0),
+            windows::Win32::Foundation::LPARAM(wide.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            500,
+            None,
+        );
+    }
+}
+
+#[cfg(windows)]
+pub fn spawn_taskbar_watchdog() {
+    {
+        let mut st = taskbar_state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if *st == TaskbarState::HiddenWithWatchdog {
+            return;
+        }
+        *st = TaskbarState::HiddenWithWatchdog;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let pid = std::process::id().to_string();
+        let _ = std::process::Command::new(exe)
+            .args(["--taskbar-watchdog", &pid])
+            .spawn();
+    }
+}
+
+#[cfg(windows)]
+pub fn run_taskbar_watchdog(parent_pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) {
+            let _ = WaitForSingleObject(h, INFINITE);
+            let _ = CloseHandle(h);
+        }
+    }
+    if taskbar_restore_path().exists() {
+        set_windows_taskbar_hidden(false);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn run_taskbar_watchdog(_parent_pid: u32) {}
+
+#[cfg(windows)]
+pub fn set_windows_taskbar_hidden(hidden: bool) {
+    use windows::core::w;
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::Shell::{
+        SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, FindWindowW, GetClassNameW, GetWindowRect, IsWindowVisible, IsZoomed,
-        SetWindowPos, ShowWindow, SystemParametersInfoW, SPIF_SENDCHANGE, SPI_GETWORKAREA,
-        SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
+        EnumWindows, FindWindowW, GetClassNameW, IsWindowVisible, IsZoomed, SetWindowPos,
+        ShowWindowAsync, SystemParametersInfoW, SPIF_SENDCHANGE, SPI_SETWORKAREA,
+        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA,
     };
 
     unsafe extern "system" fn taskbar_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -734,120 +905,209 @@ pub fn set_windows_taskbar_hidden(hidden: bool) {
             let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
             if class_name == "Shell_TrayWnd" || class_name == "Shell_SecondaryTrayWnd" {
                 let hide = lparam.0 != 0;
-                let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNA });
+                let _ = ShowWindowAsync(hwnd, if hide { SW_HIDE } else { SW_SHOWNA });
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS,
+                );
             }
         }
         BOOL(1)
     }
 
-    TASKBAR_HIDDEN_BY_US.store(hidden, Ordering::SeqCst);
-    let marker = taskbar_marker_path();
-    if hidden {
-        let _ = fs::write(&marker, b"1");
-    } else {
-        let _ = fs::remove_file(&marker);
-    }
-
-    unsafe {
-        if hidden {
-            let cell = ORIGINAL_WORK_AREA.get_or_init(|| Mutex::new(None));
-            if let Ok(mut guard) = cell.lock() {
-                if guard.is_none() {
-                    let mut cur_wa = RECT::default();
-                    if SystemParametersInfoW(
-                        SPI_GETWORKAREA,
-                        0,
-                        Some(&mut cur_wa as *mut RECT as *mut _),
-                        Default::default(),
-                    )
-                    .is_ok()
-                    {
-                        *guard = Some((cur_wa.left, cur_wa.top, cur_wa.right, cur_wa.bottom));
-                    }
-                }
-            }
-        }
-
-        let _ = EnumWindows(Some(taskbar_enum_proc), LPARAM(if hidden { 1 } else { 0 }));
-
-        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+    unsafe extern "system" fn collect_monitors_proc(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let list = &mut *(lparam.0 as *mut Vec<(RECT, RECT)>);
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if GetMonitorInfoW(mon, &mut mi).as_bool() {
-            if hidden {
-                let mut full = mi.rcMonitor;
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            list.push((mi.rcMonitor, mi.rcWork));
+        }
+        BOOL(1)
+    }
+
+    {
+        let mut st = taskbar_state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        *st = if hidden {
+            match *st {
+                TaskbarState::HiddenWithWatchdog => TaskbarState::HiddenWithWatchdog,
+                _ => TaskbarState::HiddenNoWatchdog,
+            }
+        } else {
+            TaskbarState::SystemDefault
+        };
+    }
+    let restore_file = taskbar_restore_path();
+
+    unsafe {
+        let mut monitors: Vec<(RECT, RECT)> = Vec::new();
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitors_proc),
+            LPARAM(&mut monitors as *mut _ as isize),
+        );
+
+        let tray_hwnd = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();
+
+        if hidden {
+            if !restore_file.exists() {
+                let mut abd = APPBARDATA {
+                    cbSize: size_of::<APPBARDATA>() as u32,
+                    hWnd: tray_hwnd,
+                    ..Default::default()
+                };
+                let cur_state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
+                let byte8 = read_stuck_rects3_byte8();
+                let persisted = PersistedTaskbarState {
+                    abm_state: cur_state,
+                    stuck_rects3_byte8: byte8,
+                    work_areas: monitors
+                        .iter()
+                        .map(|(_, w)| SavedMonitorWorkArea {
+                            left: w.left,
+                            top: w.top,
+                            right: w.right,
+                            bottom: w.bottom,
+                        })
+                        .collect(),
+                };
+                if let Some(parent) = restore_file.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Ok(json) = serde_json::to_string_pretty(&persisted) {
+                    let _ = fs::write(&restore_file, json);
+                }
+            }
+
+            // 1. Put Windows taskbar into Auto-Hide state so Explorer stops reserving space
+            let mut abd = APPBARDATA {
+                cbSize: size_of::<APPBARDATA>() as u32,
+                hWnd: tray_hwnd,
+                lParam: LPARAM(ABS_AUTOHIDE as isize),
+                ..Default::default()
+            };
+            let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+            if let Some(b8) = read_stuck_rects3_byte8() {
+                write_stuck_rects3_byte8(apply_autohide_bit(b8, true));
+            }
+
+            // 2. Hide Shell_TrayWnd and Shell_SecondaryTrayWnd so auto-hide doesn't pop up on hover
+            let _ = EnumWindows(Some(taskbar_enum_proc), LPARAM(1));
+
+            // 3. Expand work area on every monitor to full rcMonitor so no empty gap remains
+            for (mon_rc, _) in &monitors {
+                let mut full = *mon_rc;
                 let _ = SystemParametersInfoW(
                     SPI_SETWORKAREA,
                     0,
                     Some(&mut full as *mut RECT as *mut _),
                     SPIF_SENDCHANGE,
                 );
-            } else {
-                let saved = ORIGINAL_WORK_AREA
-                    .get_or_init(|| Mutex::new(None))
-                    .lock()
-                    .ok()
-                    .and_then(|mut g| g.take());
-                let mut restore = if let Some((l, t, r, b)) = saved {
-                    RECT { left: l, top: t, right: r, bottom: b }
-                } else {
-                    let mut fallback = mi.rcMonitor;
-                    if let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) {
-                        let mut tr = RECT::default();
-                        if !tray.0.is_null() && GetWindowRect(tray, &mut tr).is_ok() {
-                            let th = (tr.bottom - tr.top).clamp(32, 96);
-                            if tr.top >= fallback.bottom - 120 {
-                                fallback.bottom -= th;
-                            }
-                        }
-                    }
-                    fallback
-                };
-                let _ = SystemParametersInfoW(
-                    SPI_SETWORKAREA,
-                    0,
-                    Some(&mut restore as *mut RECT as *mut _),
-                    SPIF_SENDCHANGE,
-                );
             }
 
-            unsafe extern "system" fn refit_zoomed_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-                if !IsWindowVisible(hwnd).as_bool() || !IsZoomed(hwnd).as_bool() {
-                    return BOOL(1);
-                }
-                let mut cls = [0u16; 64];
-                let len = GetClassNameW(hwnd, &mut cls);
-                let cname = String::from_utf16_lossy(&cls[..len as usize]);
-                if matches!(
-                    cname.as_str(),
-                    "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-                ) {
-                    return BOOL(1);
-                }
-                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut m = MONITORINFO {
-                    cbSize: size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetMonitorInfoW(mon, &mut m).as_bool() {
-                    let use_full = lparam.0 != 0;
-                    let r = if use_full { m.rcMonitor } else { m.rcWork };
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        r.left,
-                        r.top,
-                        r.right - r.left,
-                        r.bottom - r.top,
-                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            // 4. Spawn crash-safe watchdog
+            spawn_taskbar_watchdog();
+        } else {
+            let saved = fs::read_to_string(&restore_file)
+                .ok()
+                .and_then(|s| serde_json::from_str::<PersistedTaskbarState>(&s).ok());
+
+            let _ = fs::remove_file(&restore_file);
+
+            // 1. Restore AppBar state & StuckRects3
+            let target_state = saved.as_ref().map(|s| s.abm_state).unwrap_or(0);
+            let mut abd = APPBARDATA {
+                cbSize: size_of::<APPBARDATA>() as u32,
+                hWnd: tray_hwnd,
+                lParam: LPARAM(target_state as isize),
+                ..Default::default()
+            };
+            let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+            if let Some(b8) = saved.as_ref().and_then(|s| s.stuck_rects3_byte8) {
+                write_stuck_rects3_byte8(b8);
+            } else if let Some(b8) = read_stuck_rects3_byte8() {
+                write_stuck_rects3_byte8(apply_autohide_bit(b8, false));
+            }
+
+            // 2. Show taskbar windows
+            let _ = EnumWindows(Some(taskbar_enum_proc), LPARAM(0));
+
+            // 3. Restore original per-monitor work area
+            if let Some(ref s) = saved {
+                for w in &s.work_areas {
+                    let mut rc = RECT {
+                        left: w.left,
+                        top: w.top,
+                        right: w.right,
+                        bottom: w.bottom,
+                    };
+                    let _ = SystemParametersInfoW(
+                        SPI_SETWORKAREA,
+                        0,
+                        Some(&mut rc as *mut RECT as *mut _),
+                        SPIF_SENDCHANGE,
                     );
                 }
-                BOOL(1)
+            } else {
+                for (mon_rc, _) in &monitors {
+                    let mut fallback = *mon_rc;
+                    fallback.bottom -= 48;
+                    let _ = SystemParametersInfoW(
+                        SPI_SETWORKAREA,
+                        0,
+                        Some(&mut fallback as *mut RECT as *mut _),
+                        SPIF_SENDCHANGE,
+                    );
+                }
             }
-            let _ = EnumWindows(Some(refit_zoomed_proc), LPARAM(if hidden { 1 } else { 0 }));
         }
+
+        unsafe extern "system" fn refit_zoomed_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            if !IsWindowVisible(hwnd).as_bool() || !IsZoomed(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(hwnd, &mut cls);
+            let cname = String::from_utf16_lossy(&cls[..len as usize]);
+            if matches!(
+                cname.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return BOOL(1);
+            }
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut m = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(mon, &mut m).as_bool() {
+                let use_full = lparam.0 != 0;
+                let r = if use_full { m.rcMonitor } else { m.rcWork };
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
+            BOOL(1)
+        }
+        let _ = EnumWindows(Some(refit_zoomed_proc), LPARAM(if hidden { 1 } else { 0 }));
     }
 }
 
@@ -855,13 +1115,19 @@ pub fn set_windows_taskbar_hidden(hidden: bool) {
 pub fn set_windows_taskbar_hidden(_hidden: bool) {}
 
 pub fn restore_taskbar_if_hidden() {
-    if TASKBAR_HIDDEN_BY_US.swap(false, std::sync::atomic::Ordering::SeqCst) {
+    let should_restore = {
+        let mut st = taskbar_state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let was_hidden = *st != TaskbarState::SystemDefault;
+        *st = TaskbarState::SystemDefault;
+        was_hidden
+    };
+    if should_restore {
         set_windows_taskbar_hidden(false);
     }
 }
 
 pub fn restore_taskbar_if_orphaned() {
-    if taskbar_marker_path().exists() {
+    if taskbar_restore_path().exists() {
         set_windows_taskbar_hidden(false);
     }
 }

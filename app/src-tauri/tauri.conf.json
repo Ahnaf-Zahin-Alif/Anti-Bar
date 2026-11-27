@@ -13,18 +13,18 @@
     "withGlobalTauri": false,
     "windows": [
       {
-        "label": "dock",
-        "title": "Anti-Bar Dock",
-        "url": "index.html?view=dock",
-        "width": 1040,
-        "height": 416,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "shadow": false,
-        "focus": false,
+        "label": "settings",
+        "title": "Anti-Bar Settings",
+        "url": "index.html?view=settings",
+        "width": 920,
+        "height": 680,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "resizable": true,
+        "shadow": true,
+        "focus": true,
         "visible": true,
         "additionalBrowserArgs": "--renderer-process-limit=1 --in-process-gpu --disable-crash-reporter --disk-cache-size=1 --media-cache-size=1 --js-flags=--max-old-space-size=48 --disable-gpu-shader-disk-cache --disable-features=BackForwardCache,Translate,msWebOOUI,msPdfOOUI,AutofillServerCommunication,MediaRouter"
       }
@@ -36,6 +36,9 @@
   "bundle": {
     "active": true,
     "targets": "nsis",
+    "resources": [
+      "target/release/anti-bar-native.exe"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

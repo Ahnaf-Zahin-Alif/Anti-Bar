@@ -37,6 +37,10 @@ jobs:
         working-directory: app/src-tauri
         run: cargo test --bin anti-bar
 
+      - name: Build native Direct2D binary
+        working-directory: app/src-tauri
+        run: cargo build --release --bin anti-bar-native --no-default-features
+
       - name: Build Windows NSIS installer & binary
         working-directory: app
         run: npx tauri build --bundles nsis
@@ -46,6 +50,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
           Copy-Item "app/src-tauri/target/release/anti-bar.exe" "dist-release/anti-bar.exe"
+          Copy-Item "app/src-tauri/target/release/anti-bar-native.exe" "dist-release/anti-bar-native.exe"
           if (Test-Path "app/src-tauri/target/release/WebView2Loader.dll") {
             Copy-Item "app/src-tauri/target/release/WebView2Loader.dll" "dist-release/WebView2Loader.dll"
           }
@@ -57,4 +62,5 @@ jobs:
           files: |
             Anti-Bar-portable-win64.zip
             app/src-tauri/target/release/anti-bar.exe
+            app/src-tauri/target/release/anti-bar-native.exe
             app/src-tauri/target/release/bundle/nsis/*.exe

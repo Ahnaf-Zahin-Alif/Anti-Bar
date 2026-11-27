@@ -73,36 +73,40 @@ pub fn parse_ics_events(ics_text: &str) -> Vec<IcsEvent> {
         unfolded.push(line.to_string());
     }
 
+    enum IcsParseState {
+        Outside,
+        InEvent { summary: String, dtstart: String },
+    }
+
     let mut events = Vec::new();
-    let mut in_event = false;
-    let mut summary = String::new();
-    let mut dtstart = String::new();
+    let mut state = IcsParseState::Outside;
 
     for raw in unfolded {
         let line = raw.trim();
         if line.eq_ignore_ascii_case("BEGIN:VEVENT") {
-            in_event = true;
-            summary.clear();
-            dtstart.clear();
+            state = IcsParseState::InEvent {
+                summary: String::new(),
+                dtstart: String::new(),
+            };
         } else if line.eq_ignore_ascii_case("END:VEVENT") {
-            if in_event && !summary.is_empty() {
-                events.push(IcsEvent {
-                    summary: summary.clone(),
-                    dtstart: dtstart.clone(),
-                });
+            if let IcsParseState::InEvent { summary, dtstart } =
+                std::mem::replace(&mut state, IcsParseState::Outside)
+            {
+                if !summary.is_empty() {
+                    events.push(IcsEvent { summary, dtstart });
+                }
             }
-            in_event = false;
-        } else if in_event {
+        } else if let IcsParseState::InEvent { summary, dtstart } = &mut state {
             if let Some((prop, val)) = line.split_once(':') {
                 let name = prop.split(';').next().unwrap_or("").trim();
                 if name.eq_ignore_ascii_case("SUMMARY") {
-                    summary = val
+                    *summary = val
                         .trim()
                         .replace("\\n", " ")
                         .replace("\\,", ",")
                         .replace("\\;", ";");
                 } else if name.eq_ignore_ascii_case("DTSTART") {
-                    dtstart = val.trim().to_string();
+                    *dtstart = val.trim().to_string();
                 }
             }
         }

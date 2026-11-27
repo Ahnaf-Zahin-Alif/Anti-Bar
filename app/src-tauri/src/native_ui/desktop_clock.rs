@@ -42,30 +42,18 @@ pub fn sync_clock_widget(cfg: &AppConfig) {
 
 #[cfg(windows)]
 fn spawn_or_update_clock_window(params: ClockWidgetParams) {
-    use std::sync::atomic::{AtomicIsize, Ordering};
-    use windows::core::{w, Interface};
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
-    use windows::Win32::Graphics::Direct2D::{
-        D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-        D2D1_RENDER_TARGET_PROPERTIES,
-    };
-    use windows::Win32::Graphics::DirectWrite::{
-        DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
-    };
-    use windows::Win32::Graphics::Gdi::InvalidateRect;
+    use super::renderer::{LayeredCanvas, Rgba, WindowSlot};
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, GetSystemMetrics, MoveWindow, PostMessageW,
-        RegisterClassExW, SetLayeredWindowAttributes, SetTimer, ShowWindow,
-        SystemParametersInfoW, LWA_ALPHA, SM_CXSCREEN, SPI_GETWORKAREA,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_PAINT,
-        WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, GetSystemMetrics, RegisterClassExW, SetTimer, ShowWindow,
+        SystemParametersInfoW, SM_CXSCREEN, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SW_SHOWNOACTIVATE, WM_APP, WM_DESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
-    static CLOCK_HWND: AtomicIsize = AtomicIsize::new(0);
+    const WM_APP_REDRAW: u32 = WM_APP + 10;
+    static CLOCK_SLOT: WindowSlot = WindowSlot::new();
     static ACTIVE_CFG: OnceLock<Mutex<ClockWidgetParams>> = OnceLock::new();
     let store = ACTIVE_CFG.get_or_init(|| Mutex::new(params.clone()));
     *store.lock().unwrap_or_else(|e| e.into_inner()) = params.clone();
@@ -88,34 +76,65 @@ fn spawn_or_update_clock_window(params: ClockWidgetParams) {
         compute_clock_origin(sw, 620, align, top_offset)
     }
 
-    let existing = CLOCK_HWND.load(Ordering::SeqCst);
-    if existing != 0 {
-        let hwnd = HWND(existing as *mut _);
-        unsafe {
-            if params.enabled {
-                let (x, y) = work_area_x(&params.align, params.top_offset);
-                let _ = MoveWindow(hwnd, x, y, 620, 220, true);
-                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                let _ = InvalidateRect(hwnd, None, true);
-            } else {
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-        }
-        return;
+    CLOCK_SLOT.set_visible(params.enabled, SW_SHOWNOACTIVATE);
+    if params.enabled {
+        CLOCK_SLOT.post(WM_APP_REDRAW);
     }
-
-    if !params.enabled {
+    if !params.enabled || !CLOCK_SLOT.try_begin_create() {
         return;
     }
 
     std::thread::spawn(move || unsafe {
-        struct ClockDrawCache {
-            factory: ID2D1Factory,
-            dw: IDWriteFactory,
-            rt: Option<ID2D1HwndRenderTarget>,
-        }
+        static CANVAS: OnceLock<Mutex<Option<LayeredCanvas>>> = OnceLock::new();
 
-        static DRAW_CACHE: OnceLock<Mutex<Option<ClockDrawCache>>> = OnceLock::new();
+        unsafe fn paint_clock(hwnd: HWND, cfg: &ClockWidgetParams) {
+            let cell = CANVAS.get_or_init(|| Mutex::new(None));
+            let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                if let Ok(c) = LayeredCanvas::new() {
+                    *guard = Some(c);
+                }
+            }
+            let Some(canvas) = guard.as_mut() else {
+                return;
+            };
+            if canvas.ensure_size(620, 220).is_err() {
+                return;
+            }
+            let (x, y) = work_area_x(&cfg.align, cfg.top_offset);
+            let st = windows::Win32::System::SystemInformation::GetLocalTime();
+            let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
+
+            canvas.begin_draw();
+            if cfg.style == "glass" {
+                canvas.fill_rounded_rect(60.0, 20.0, 500.0, 160.0, 32.0, Rgba::new(0.08, 0.10, 0.14, 0.55));
+                canvas.stroke_rounded_rect(60.0, 20.0, 500.0, 160.0, 32.0, 1.0, Rgba::new(1.0, 1.0, 1.0, 0.16));
+            }
+            // Subtle drop shadow + crisp foreground text
+            canvas.draw_text(
+                &time_str,
+                0.0,
+                22.0,
+                620.0,
+                160.0,
+                cfg.size as f32,
+                1,
+                0,
+                Rgba::new(0.0, 0.0, 0.0, 0.35),
+            );
+            canvas.draw_text(
+                &time_str,
+                0.0,
+                20.0,
+                620.0,
+                160.0,
+                cfg.size as f32,
+                1,
+                0,
+                Rgba::new(0.97, 0.98, 1.0, 0.96),
+            );
+            canvas.end_draw_and_present(hwnd, x, y);
+        }
 
         unsafe extern "system" fn wnd_proc(
             hwnd: HWND,
@@ -124,24 +143,21 @@ fn spawn_or_update_clock_window(params: ClockWidgetParams) {
             lparam: LPARAM,
         ) -> LRESULT {
             match msg {
-                WM_TIMER => {
-                    let _ = InvalidateRect(hwnd, None, false);
-                    LRESULT(0)
-                }
-                WM_PAINT => {
+                WM_TIMER | WM_APP_REDRAW => {
                     let cfg = ACTIVE_CFG
                         .get()
                         .and_then(|m| m.lock().ok())
                         .map(|g| g.clone());
                     if let Some(c) = cfg {
-                        let _ = render_d2d_clock(hwnd, &c);
+                        if c.enabled {
+                            paint_clock(hwnd, &c);
+                        }
                     }
-                    let _ = windows::Win32::Graphics::Gdi::ValidateRect(hwnd, None);
                     LRESULT(0)
                 }
                 WM_DESTROY => {
-                    CLOCK_HWND.store(0, Ordering::SeqCst);
-                    if let Some(cell) = DRAW_CACHE.get() {
+                    CLOCK_SLOT.set_destroyed();
+                    if let Some(cell) = CANVAS.get() {
                         if let Ok(mut g) = cell.lock() {
                             *g = None;
                         }
@@ -150,62 +166,6 @@ fn spawn_or_update_clock_window(params: ClockWidgetParams) {
                 }
                 _ => DefWindowProcW(hwnd, msg, wparam, lparam),
             }
-        }
-
-        unsafe fn render_d2d_clock(hwnd: HWND, cfg: &ClockWidgetParams) -> windows::core::Result<()> {
-            let cell = DRAW_CACHE.get_or_init(|| Mutex::new(None));
-            let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.is_none() {
-                let factory: ID2D1Factory =
-                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-                let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-                *guard = Some(ClockDrawCache { factory, dw, rt: None });
-            }
-            let cache = guard.as_mut().unwrap();
-            if cache.rt.is_none() {
-                let props = D2D1_RENDER_TARGET_PROPERTIES::default();
-                let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                    hwnd,
-                    pixelSize: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
-                        width: 620,
-                        height: 220,
-                    },
-                    ..Default::default()
-                };
-                cache.rt = Some(cache.factory.CreateHwndRenderTarget(&props, &hwnd_props)?);
-            }
-            let fmt = cache.dw.CreateTextFormat(
-                w!("Segoe UI Variable Display"),
-                None,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                cfg.size as f32,
-                w!("en-US"),
-            )?;
-            fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-
-            let st = windows::Win32::System::SystemInformation::GetLocalTime();
-            let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
-            let wide: Vec<u16> = time_str.encode_utf16().collect();
-
-            let base: ID2D1RenderTarget = cache.rt.as_ref().unwrap().cast()?;
-            base.BeginDraw();
-            let bg = match cfg.style.as_str() {
-                "glass" => D2D1_COLOR_F { r: 0.08, g: 0.1, b: 0.14, a: 1.0 },
-                _ => D2D1_COLOR_F { r: 0.04, g: 0.05, b: 0.07, a: 1.0 },
-            };
-            base.Clear(Some(&bg));
-            let brush = base.CreateSolidColorBrush(
-                &D2D1_COLOR_F { r: 0.97, g: 0.98, b: 1.0, a: 1.0 },
-                None,
-            )?;
-            let rect = D2D_RECT_F { left: 0.0, top: 24.0, right: 620.0, bottom: 200.0 };
-            base.DrawText(&wide, &fmt, &rect, &brush, Default::default(), Default::default());
-            if base.EndDraw(None, None).is_err() {
-                cache.rt = None;
-            }
-            Ok(())
         }
 
         let cls = w!("AntiBarDesktopClockClass");
@@ -231,13 +191,13 @@ fn spawn_or_update_clock_window(params: ClockWidgetParams) {
             None,
             None,
         ) else {
+            CLOCK_SLOT.set_destroyed();
             return;
         };
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 210, LWA_ALPHA);
-        CLOCK_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
-        let _ = SetTimer(hwnd, 1, 15_000, None);
+        CLOCK_SLOT.set_created(hwnd, true);
+        let _ = SetTimer(hwnd, 1, 10_000, None);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = PostMessageW(hwnd, WM_PAINT, WPARAM(0), LPARAM(0));
+        CLOCK_SLOT.post(WM_APP_REDRAW);
 
         let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         while windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, None, 0, 0).as_bool() {
