@@ -1,111 +1,97 @@
-# Anti-Bar
+<div align="center">
 
-A Windows 10/11 desktop companion providing a glass Dock, Dynamic Island Notch, `Alt + Space` Spotlight launcher, per-app WASAPI audio mixer, clipboard history, and native Direct2D/Direct3D11 modules—packaged alongside a static showcase site.
+<h1>Anti-Bar</h1>
 
-![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0078D4)
-![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB)
-![Rust](https://img.shields.io/badge/Rust-edition%202021-DEA584)
-![React](https://img.shields.io/badge/React-18.3-61DAFB)
-<!-- TODO: Add GitHub Actions release badge after setting your GitHub repository slug -->
+<p><strong>A GPU-accelerated glass dock, dynamic notch, and Alt + Space launcher for Windows 10 and 11.</strong></p>
 
-## Quick Download (Windows x64)
+<p>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-0078D4?style=flat-square" alt="Platform: Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/GPUI-0.2.2-7C3AED?style=flat-square" alt="GPUI 0.2.2" />
+  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?style=flat-square" alt="Tauri v2" />
+  <img src="https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square" alt="Rust 2021" />
+  <img src="https://img.shields.io/badge/React-18.3-61DAFB?style=flat-square" alt="React 18.3" />
+</p>
 
-- **Root Executable (Clone & Run):** [`anti-bar.exe`](./anti-bar.exe) — launch directly from the repository root (uses [`WebView2Loader.dll`](./WebView2Loader.dll) in the same folder and the Microsoft Edge WebView2 Runtime).
-- **Portable ZIP:** [`release/Anti-Bar-portable-win64.zip`](./release/Anti-Bar-portable-win64.zip) (6.1 MB) — extract both files to any folder and launch `anti-bar.exe`.
+<p>
+  <a href="#preview">Preview</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#tech-stack">Tech Stack</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#testing">Testing</a>
+</p>
 
-<!-- TODO: Capture and commit a desktop screenshot or GIF (e.g. docs/preview.png) if you want a live preview image in the README -->
+</div>
+
+---
+
+## Preview
+
+<p align="center">
+  <img src="./site/assets/antibar-desktop.jpg" alt="Anti-Bar glass dock and dynamic notch on Windows 11" width="900" />
+</p>
+
+## At a Glance
+
+Anti-Bar replaces cluttered taskbar workflows with a floating **GPUI** glass dock and a top-edge **Notch / Dynamic Island** rendered directly over Windows DirectComposition. Everything runs locally in compiled Rust (`config.json`, clipboard history, and drop shelf data stay under `%APPDATA%\com.antibar.app`), with WebView2 loaded only on demand when you open Settings.
+
+---
 
 ## Features
 
-- **Glass Dock (`DockWindow.tsx`, `dock_win.rs`):** Displays currently open Win32/UWP windows (`EnumWindows`) with live `PrintWindow` hover preview cards, PNG icon extraction, hover magnification, a **Sound Mixer** (per-app volume + default **Output** device switcher), **Hidden Icons** drawer (Spotlight, Month Calendar + live Windows Notifications, Control Center, Downloads stack, Trash, Windows Tray trigger, and taskbar/clock toggles), and **Settings**.
-- **Dynamic Island Notch (`NotchWindow.tsx`, `system_panels.rs`, `clipboard.rs`):** Hover/click top-center pill with pin mode, SMTC album artwork, animated equalizer bars, seekable playback progress bar, synced LRCLIB lyrics (`lrclib.net`), searchable text/link/image clipboard history, file shelf, and circular progress focus timer.
-- **Global Spotlight Launcher (`SpotlightWindow.tsx`, `spotlight.rs`, `win_hook.rs`):** Opens on `Alt + Space` (`Ctrl + Alt + Space` fallback, plus optional `WH_KEYBOARD_LL` Windows-key hook) to filter installed applications and evaluate arithmetic expressions locally.
-- **Taskbar-Safe Positioning & Opt-In Hiding (`lib.rs`, `dock_win.rs`):** Positions the Dock cleanly above the monitor `work_area()` by default, or hides `Shell_TrayWnd` and `Shell_SecondaryTrayWnd` when **Hide Windows Taskbar** is toggled—automatically restoring the Windows taskbar on quit or exit.
-- **Native Win32 Clock & GPU Modules (`native_ui/`):** Direct2D/DirectWrite desktop clock window (`desktop_clock.rs`), magnetic-snap widget layout & iCalendar `.ics` parser (`desktop_widgets.rs`), and compiled HLSL Direct3D11 Genie minimize shader (`genie.rs`).
-- **Product Showcase Site (`site/`):** Self-contained landing page linking directly to [`release/Anti-Bar-portable-win64.zip`](./release/Anti-Bar-portable-win64.zip).
+- **GPU-Antialiased Glass Dock** — Syncs Windows Taskbar pins (`User Pinned\TaskBar`), custom pinned shortcuts, and running Win32/UWP windows with smooth hover magnification, a pinned/running divider, Downloads & Recycle Bin tiles, an optional 12h/24h clock pill, and bottom-edge auto-hide.
+- **Notch & Dynamic Island** — Switch between a flush top-edge notch and a floating island, triggered by click or hover with a 300ms leave grace delay.
+- **Compact Status Controls** — Shows local time, a clickable Focus timer pill (`MM:SS`), mic mute toggle, pre-Adhan reminder badge, and a speaker pill that steps master volume by `2%` per mouse-wheel tick.
+- **Media & Karaoke Mode** — Displays album art, responsive `Prev` / `Play-Pause` / `Next` controls, seek/volume/DDC-CI brightness sliders, and timestamped lyrics from `lrclib.net`.
+- **Memo, Clipboard & Drop Shelf** — Combines an interactive checklist, opt-in clipboard history, and a persistent file shelf supporting drag-and-drop (`ExternalPaths`).
+- **Offline Prayer Times** — Computes daily prayer schedules (`Karachi`, `MWL`, `ISNA`, `Egyptian`, `UmmAlQura`), Hijri dates, and next-Adhan countdowns locally without network calls.
+- **Focus Timer & Telemetry** — Includes Pomodoro presets (`5m`, `15m`, `25m`, `45m`) alongside live Windows CPU % and RAM usage.
+- **Spotlight Launcher (`Alt + Space`)** — Indexes Start Menu apps and evaluates inline math expressions, with an optional Windows-key hook.
+
+---
 
 ## Tech Stack
 
 | Layer | Technology | Version |
-| :--- | :--- | :--- |
-| Desktop Shell | Tauri (`tauri`, `tauri-build`, `tray-icon`) | `2` (`@tauri-apps/api` `^2.2.0`) |
-| Backend | Rust (`edition = "2021"`, `windows` crate) | `0.58` (`windows`) |
-| Async & Serialization | `tokio`, `serde`, `serde_json` | `1` |
-| Graphics & Assets | `png`, `base64`, `dirs` | `0.17` / `0.22` / `5` |
-| Frontend UI | React, React DOM | `^18.3.1` |
-| Icons | `lucide-react` | `^0.468.0` |
-| Tooling | TypeScript, Vite, `@vitejs/plugin-react` | `^5.7.2` / `^6.0.3` / `^4.3.4` |
+| --- | --- | --- |
+| Dock & Notch UI | GPUI (DirectComposition / DirectX) | `0.2.2` |
+| Desktop Host & Settings Shell | Tauri | `v2` |
+| Settings UI | React + TypeScript + Vite | `18.3.1` / `5.7.2` / `6.0.3` |
+| Windows APIs & Shaders | `windows` crate (Win32, Direct2D, Direct3D11, WIC, CoreAudio, SMTC) | `0.58` |
+| Persistence | Local JSON (`%APPDATA%\com.antibar.app`) | — |
+
+---
 
 ## Architecture
 
-Anti-Bar runs a single-instance Tauri host (`com.antibar.app`, guarded by `Local\AntiBarSingletonMutex`) managing four React views served via `index.html?view=<view>` alongside background pollers, Win32 hotkey/keyboard hooks, and Direct2D/D3D11 native helpers. Configuration persists locally as JSON via `dirs::data_dir()` at `%APPDATA%\com.antibar.app\config.json`.
+`anti-bar-native.exe` (also copied as [`Anti-Bar.exe`](./Anti-Bar.exe) in the repository root) runs the GPUI event loop on the main thread for the Dock and Notch while hosting the Win32 tray icon, global hotkeys, Spotlight, Control Center popover, and desktop widgets on background threads. `anti-bar.exe --settings` opens the Tauri WebView2 Settings window and signals the running native host via `WM_APP_RELOAD_CONFIG` whenever you change a setting.
 
 ```mermaid
 flowchart LR
-  UI["React Views (dock / notch / spotlight / settings)"] -->|invoke IPC & events| Core["Tauri Core (lib.rs)"]
-  Core --> Dock["Window, Tray & Taskbar (dock_win.rs)"]
-  Core --> Audio["WASAPI Mixer (audio_mixer.rs)"]
-  Core --> Sys["SMTC, Wi-Fi, Power & LRCLIB (system_panels.rs)"]
-  Core --> Spot["App Index & Math + Hook (spotlight.rs / win_hook.rs)"]
-  Core --> Native["Direct2D Clock, Widgets & D3D11 HLSL (native_ui/)"]
-  Core --> Config["Local JSON Config & Clipboard (config.rs / clipboard.rs)"]
+  Tray["anti-bar-native.exe (Tray + Hotkeys)"] --> Dock["GPUI Dock (dock.rs)"]
+  Tray --> Notch["GPUI Notch / Island (notch.rs)"]
+  Tray --> Pop["Control Center Popover (popover.rs)"]
+  Tray --> Spot["Spotlight Launcher (spotlight.rs)"]
+  Settings["anti-bar.exe --settings (WebView2)"] -->|saves config.json + WM_APP_RELOAD_CONFIG| Tray
 ```
 
-## Project Structure
+---
 
-```text
-Anti-Bar/
-├── anti-bar.exe                    # Ready-to-run Windows x64 binary (--features custom-protocol)
-├── WebView2Loader.dll              # Required WebView2 loader alongside anti-bar.exe
-├── .github/workflows/
-│   └── release.yml                 # Builds portable ZIP + NSIS installer on v* tags
-├── .gitignore                      # Ignores node_modules, target, dist, dist-bin, shots
-├── README.md
-├── release/
-│   ├── Anti-Bar-portable-win64.zip # Single-file portable archive (exe + WebView2Loader.dll)
-│   ├── anti-bar.exe                # Prebuilt Windows x64 binary (--features custom-protocol)
-│   └── WebView2Loader.dll          # Required WebView2 loader alongside anti-bar.exe
-├── app/
-│   ├── package.json                # Vite + React + TypeScript scripts
-│   ├── vite.config.ts
-│   ├── src/
-│   │   ├── main.tsx                # Query-param router (?view=dock|notch|spotlight|settings)
-│   │   ├── i18n.ts                 # UI translations
-│   │   ├── types.ts                # IPC payload TypeScript interfaces
-│   │   └── windows/                # DockWindow, NotchWindow, SpotlightWindow, SettingsWindow
-│   └── src-tauri/
-│       ├── Cargo.toml              # Rust dependencies & custom-protocol feature
-│       ├── tauri.conf.json         # Window defaults & NSIS bundle config
-│       └── src/
-│           ├── main.rs             # Binary entry point + integration/unit test suite
-│           ├── lib.rs              # Tauri commands, tray menu, hotkeys, pollers, exit hooks
-│           ├── audio_mixer.rs      # WASAPI per-session audio control
-│           ├── clipboard.rs        # Clipboard polling & history storage
-│           ├── config.rs           # AppConfig schema & JSON persistence
-│           ├── dock_win.rs         # Window enumeration, icons, trash, taskbar hide/restore
-│           ├── spotlight.rs        # Installed app indexing & math expression evaluator
-│           ├── system_panels.rs    # SMTC media, LRCLIB lyrics, Wi-Fi scan, battery/power
-│           ├── win_hook.rs         # Opt-in WH_KEYBOARD_LL Win-key listener
-│           └── native_ui/          # Direct2D desktop clock, widget helpers, D3D11 HLSL shader
-└── site/
-    ├── index.html                  # Product showcase site with download links
-    ├── privacy.html
-    └── terms.html
-```
+## Quick Start
 
-## Getting Started
+### Run Prebuilt Binary
 
-### Prerequisites
+Double-click [`Anti-Bar.exe`](./Anti-Bar.exe) in the repository root to start the standalone Dock, Notch, Spotlight (`Alt + Space`), and Tray runtime on Windows 10 or 11 (x64).
 
-- **OS:** Windows 10 or Windows 11 (x64) with Microsoft Edge WebView2 Runtime.
-- **Node.js & npm:** Node.js `22+` (verified on `v26.7.0` / CI `22`).
-- **Rust Toolchain:**
-  - **MSVC (for full NSIS packaging via `npm run tauri build`):** `stable-x86_64-pc-windows-msvc` + Visual Studio C++ Build Tools (Windows 10/11 SDK).
-  - **MinGW / WinLibs GNU (portable release `.exe`):** `stable-x86_64-pc-windows-gnu` + GCC/MinGW `bin` on `PATH`.
+> [!NOTE]
+> `Anti-Bar.exe` runs standalone without external DLLs. To open the WebView2 **Anti-Bar Settings** window from the tray or dock menu, build `anti-bar.exe` so it sits alongside `anti-bar-native.exe` (or edit `%APPDATA%\com.antibar.app\config.json` directly).
 
-### Installation & Build from Source
+### Build from Source
 
-1. Install frontend dependencies and build the static bundle (`app/dist/`):
+> [!IMPORTANT]
+> Requires **Windows 10/11 (x64)** with **Microsoft Edge WebView2 Runtime**, **Node.js 22+**, and **Rust (edition 2021)** (`stable-x86_64-pc-windows-gnu` with UCRT64 `bin` on `PATH`, or `stable-x86_64-pc-windows-msvc` with Windows SDK for NSIS bundling).
+
+1. **Build the Settings frontend (`app/dist/`):**
+
    ```powershell
    cd app
    npm install
@@ -113,84 +99,69 @@ Anti-Bar/
    npm run build
    ```
 
-2. Build the Rust backend:
-   - **MSVC (`x86_64-pc-windows-msvc`):**
-     ```powershell
-     cd app/src-tauri
-     cargo build --release --features custom-protocol
-     ```
-     Or package a standalone NSIS installer from `app/`:
-     ```powershell
-     cd app
-     npm run tauri build
-     ```
-   - **WinLibs GNU (`x86_64-pc-windows-gnu`):** If your workspace path contains spaces, point `CARGO_TARGET_DIR` to a spaceless path so GNU `windres` succeeds:
-     ```powershell
-     $wbin = "$env:LOCALAPPDATA\winlibs\mingw64\bin"
-     $dbg = "$env:LOCALAPPDATA\antibar-target\debug"
-     $cleanPath = ($env:Path -split ';' | Where-Object { $_ -and ($_ -notlike '*MinGW*') }) -join ';'
-     $env:Path = "$dbg;$env:USERPROFILE\.cargo\bin;$wbin;$cleanPath"
-     $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\antibar-target"
-     cd app/src-tauri
-     cargo +stable-x86_64-pc-windows-gnu build --release --features custom-protocol
-     ```
+2. **Build the native runtime and Tauri binary (`app/src-tauri/`):**
 
-### Configuration
+   ```powershell
+   cd app/src-tauri
+   cargo build --release --bin anti-bar-native --no-default-features
+   cargo build --release --bin anti-bar
+   ```
 
-Anti-Bar stores settings in `%APPDATA%\com.antibar.app\config.json` (editable via **Anti-Bar Settings** in the tray or Dock gear icon) rather than `.env` files:
+3. **Launch:**
 
-| Setting (`config.json`) | Purpose | Default |
-| :--- | :--- | :--- |
-| `theme` / `glassMaterial` | UI theme (`dark`/`light`) & glass (`frosted`/`liquid`/`matte`/`classic`) | `"dark"` / `"frosted"` |
-| `iconSize` / `magnification` | Dock icon base size (`36..64`) & hover magnification (`1.0..1.65`) | `48` / `1.38` |
-| `hideInFullscreen` | Hides the Dock when a fullscreen app is active | `true` |
-| `hideWindowsTaskbar` | Hides Windows `Shell_TrayWnd` / secondary taskbars while running | `false` |
-| `showDockClock` | Displays a compact Clock & Notifications badge pill on the Dock | `false` |
-| `useWinKeyForLaunchpad` | Hooks Windows key tap (`WH_KEYBOARD_LL`) to toggle Spotlight | `false` |
-| `notchEnabled` / `showLyrics` | Toggles top Dynamic Island Notch and LRCLIB synced lyrics lookup | `true` / `true` |
-| `genieEffect` | Enables/disables the GPU Genie effect state | `true` |
-| `clockEnabled` | Toggles the native Direct2D desktop clock window | `false` |
+   ```powershell
+   Start-Process ".\target\release\anti-bar-native.exe"
+   ```
 
-### Running
+<details>
+<summary>Project Structure</summary>
 
-- **Prebuilt binary:**
-  ```powershell
-  Start-Process ".\release\anti-bar.exe"
-  ```
-- **Development server (from `app/`):**
-  ```powershell
-  npm run tauri dev
-  ```
+```text
+Anti-Bar/
+├── Anti-Bar.exe                 # Standalone native runtime in repo root
+├── .github/workflows/release.yml
+├── app/
+│   ├── src/
+│   │   ├── windows/             # SettingsWindow, DockWindow, NotchWindow, SpotlightWindow
+│   │   ├── utils.ts
+│   │   └── types.ts
+│   ├── tests/frontend.test.ts   # Node strip-types frontend unit tests
+│   └── src-tauri/
+│       ├── Cargo.toml
+│       ├── tauri.conf.json
+│       └── src/
+│           ├── bin/anti_bar_native.rs
+│           ├── native_ui/       # gpui_host, dock, notch, popover, spotlight, desktop_clock, genie
+│           ├── audio_mixer.rs   # CoreAudio master & mic controls
+│           ├── clipboard.rs     # Opt-in clipboard history + monitor-exclusion guard
+│           ├── config.rs        # %APPDATA%\com.antibar.app config + com.orbit.app migration
+│           ├── dock_win.rs      # Win32/UWP window enumeration & taskbar sync
+│           ├── prayer.rs        # Offline astronomical prayer times & Hijri date
+│           ├── shelf.rs         # Persistent drop shelf storage
+│           ├── spotlight.rs     # Start Menu indexer & math evaluator
+│           └── system_panels.rs # SMTC media, LRCLIB lyrics, DDC/CI brightness, CPU/RAM stats
+└── site/                        # Landing page & assets/antibar-desktop.jpg
+```
 
-> **Note:** Close any competing dock/launcher (such as Wizzly) before launching so `Alt + Space` and screen-edge overlays do not collide.
+</details>
 
-## Usage
-
-- **Tray Menu (`Anti-Bar`):**
-  - **Show / Hide Dock**
-  - **Hide / Show Windows Taskbar** (automatically restored on exit)
-  - **Spotlight (`Alt+Space`)**
-  - **Anti-Bar Settings**
-  - **Quit Anti-Bar**
-- **Keyboard Shortcuts:** `Alt + Space` (primary) or `Ctrl + Alt + Space` (backup) toggles Spotlight; `Esc`, `ArrowUp`, `ArrowDown`, and `Enter` navigate Spotlight results.
-- **Publishing GitHub Releases:** Push a version tag (`git tag v0.1.0 && git push origin v0.1.0`) to trigger [`.github/workflows/release.yml`](./.github/workflows/release.yml) and attach `Anti-Bar-portable-win64.zip`, `anti-bar.exe`, and the NSIS installer to GitHub Releases.
+---
 
 ## Testing
 
-Type-check the frontend (`app/`):
+**Frontend unit tests (`app/`):**
+
 ```powershell
 cd app
-npx tsc --noEmit
+node --experimental-strip-types --test tests/frontend.test.ts
 ```
 
-Run the Rust test suite (`7` tests covering config round-trip, Spotlight math evaluation, clipboard text/image deduplication, LRC parsing, WASAPI clamp / Wi-Fi deduplication / power validation, widget snap / `.ics` parsing / D3D11 HLSL compilation, and media seek clamping):
+**Rust library & binary test suites (`app/src-tauri/`):**
+
 ```powershell
 cd app/src-tauri
+cargo test --lib --no-default-features
 cargo test --bin anti-bar
 ```
-*(When using the GNU toolchain on a path with spaces, set `CARGO_TARGET_DIR` and `PATH` as shown in the build section and pass `+stable-x86_64-pc-windows-gnu test --bin anti-bar`.)*
 
-## Contributing & License
-
-- **Contributing:** <!-- TODO: Add CONTRIBUTING.md guidelines if accepting external pull requests -->
-- **License:** <!-- TODO: Add a LICENSE file (e.g., MIT or Apache-2.0) before publishing as open source -->
+*(Using the GNU toolchain: pass `+stable-x86_64-pc-windows-gnu` with `C:\msys64\ucrt64\bin` on `PATH`.)*

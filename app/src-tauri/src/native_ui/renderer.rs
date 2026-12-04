@@ -191,6 +191,48 @@ impl Rgba {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SurfacePalette {
+    pub bg: Rgba,
+    pub border: Rgba,
+    pub fg: Rgba,
+    pub muted: Rgba,
+    pub card: Rgba,
+    pub accent: Rgba,
+    pub radius_dock: f32,
+}
+
+pub fn surface_palette(theme: &str, material: &str) -> SurfacePalette {
+    let dark = theme != "light";
+    let (alpha, radius_dock, border_alpha) = match material {
+        "liquid" => (0.68, 20.0, if dark { 0.30 } else { 0.22 }),
+        "matte" => (0.95, 20.0, 0.14),
+        "classic" => (0.88, 14.0, 0.16),
+        _ => (0.78, 20.0, if dark { 0.16 } else { 0.14 }), // frosted
+    };
+    if dark {
+        SurfacePalette {
+            bg: Rgba::new(0.07, 0.08, 0.11, alpha),
+            border: Rgba::new(1.0, 1.0, 1.0, border_alpha),
+            fg: Rgba::new(0.96, 0.97, 1.0, 0.96),
+            muted: Rgba::new(0.72, 0.78, 0.88, 0.86),
+            card: Rgba::new(1.0, 1.0, 1.0, 0.08),
+            accent: Rgba::new(0.24, 0.52, 0.96, 0.38),
+            radius_dock,
+        }
+    } else {
+        SurfacePalette {
+            bg: Rgba::new(0.95, 0.96, 0.98, (alpha + 0.08).min(0.97)),
+            border: Rgba::new(0.06, 0.09, 0.16, border_alpha),
+            fg: Rgba::new(0.06, 0.09, 0.16, 0.95),
+            muted: Rgba::new(0.28, 0.34, 0.44, 0.88),
+            card: Rgba::new(0.06, 0.09, 0.16, 0.07),
+            accent: Rgba::new(0.14, 0.46, 0.92, 0.26),
+            radius_dock,
+        }
+    }
+}
+
 pub fn exp_smooth(current: f32, target: f32, speed: f32, dt: f32) -> f32 {
     current + (target - current) * (1.0 - (-speed * dt).exp())
 }
@@ -424,6 +466,47 @@ impl LayeredCanvas {
         }
     }
 
+    pub fn stroke_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32, stroke_w: f32, color: Rgba) {
+        unsafe {
+            use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
+            use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
+            self.brush.SetColor(&color.to_d2d());
+            let el = D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: rx,
+                radiusY: ry,
+            };
+            self.dc_target.DrawEllipse(&el, &self.brush, stroke_w, None);
+        }
+    }
+
+    pub fn fill_rect(&self, x: f32, y: f32, w: f32, h: f32, color: Rgba) {
+        unsafe {
+            self.brush.SetColor(&color.to_d2d());
+            let rc = D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            };
+            self.dc_target.FillRectangle(&rc, &self.brush);
+        }
+    }
+
+    pub fn draw_line(&self, x1: f32, y1: f32, x2: f32, y2: f32, stroke_w: f32, color: Rgba) {
+        unsafe {
+            use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
+            self.brush.SetColor(&color.to_d2d());
+            self.dc_target.DrawLine(
+                D2D_POINT_2F { x: x1, y: y1 },
+                D2D_POINT_2F { x: x2, y: y2 },
+                &self.brush,
+                stroke_w,
+                None,
+            );
+        }
+    }
+
     pub fn draw_text(
         &self,
         text: &str,
@@ -576,36 +659,105 @@ impl Drop for LayeredCanvas {
     }
 }
 
+/// Decodes raw PNG/JPEG/BMP/WebP/GIF bytes via Windows WIC into premultiplied BGRA bytes + (width, height).
+pub fn decode_image_bytes(raw: &[u8], max_dim: u32) -> Option<(Vec<u8>, u32, u32)> {
+    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource,
+        IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
+        WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnLoad,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+
+    if raw.is_empty() {
+        return None;
+    }
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uninit = hr == S_OK || hr == S_FALSE || (hr != RPC_E_CHANGED_MODE && hr.is_ok());
+        let res = (|| -> Option<(Vec<u8>, u32, u32)> {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let stream = factory.CreateStream().ok()?;
+            stream.InitializeFromMemory(raw).ok()?;
+            let decoder = factory
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let mut w = 0u32;
+            let mut h = 0u32;
+            frame.GetSize(&mut w, &mut h).ok()?;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let (out_w, out_h) = if max_dim > 0 && (w > max_dim || h > max_dim) {
+                if w >= h {
+                    (max_dim, ((h as u64 * max_dim as u64) / w as u64).max(1) as u32)
+                } else {
+                    (((w as u64 * max_dim as u64) / h as u64).max(1) as u32, max_dim)
+                }
+            } else {
+                (w, h)
+            };
+
+            let src: IWICBitmapSource = if out_w != w || out_h != h {
+                let scaler = factory.CreateBitmapScaler().ok()?;
+                scaler
+                    .Initialize(&frame, out_w, out_h, WICBitmapInterpolationModeFant)
+                    .ok()?;
+                scaler.into()
+            } else {
+                frame.into()
+            };
+
+            let conv = factory.CreateFormatConverter().ok()?;
+            conv.Initialize(
+                &src,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeMedianCut,
+            )
+            .ok()?;
+
+            let stride = out_w * 4;
+            let mut bgra = vec![0u8; (stride * out_h) as usize];
+            conv.CopyPixels(std::ptr::null(), stride, &mut bgra).ok()?;
+            Some((bgra, out_w, out_h))
+        })();
+        if uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+/// Decodes a `data:image/...;base64,...` URL into premultiplied BGRA bytes + (width, height).
+pub fn decode_image_data_url(data_url: &str, max_dim: u32) -> Option<(Vec<u8>, u32, u32)> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let (_, b64) = data_url.split_once(";base64,")?;
+    if !data_url.starts_with("data:image/") {
+        return None;
+    }
+    let raw = STANDARD.decode(b64).ok()?;
+    decode_image_bytes(&raw, max_dim)
+}
+
+/// Decodes an image file on disk (`<= 4 MiB`) into premultiplied BGRA bytes + (width, height).
+pub fn decode_image_file(path: &str, max_dim: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() == 0 || meta.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let raw = std::fs::read(path).ok()?;
+    decode_image_bytes(&raw, max_dim)
+}
+
 /// Decodes a `data:image/png;base64,...` URL into premultiplied BGRA bytes + (width, height).
 pub fn decode_png_data_url(data_url: &str) -> Option<(Vec<u8>, u32, u32)> {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let b64 = data_url.strip_prefix("data:image/png;base64,")?;
-    let raw = STANDARD.decode(b64).ok()?;
-    let decoder = png::Decoder::new(std::io::Cursor::new(raw));
-    let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let bytes = &buf[..info.buffer_size()];
-    let mut bgra = vec![0u8; (info.width * info.height * 4) as usize];
-    match info.color_type {
-        png::ColorType::Rgba => {
-            for (src, dst) in bytes.chunks_exact(4).zip(bgra.chunks_exact_mut(4)) {
-                let a = src[3] as u32;
-                dst[0] = ((src[2] as u32 * a) / 255) as u8;
-                dst[1] = ((src[1] as u32 * a) / 255) as u8;
-                dst[2] = ((src[0] as u32 * a) / 255) as u8;
-                dst[3] = src[3];
-            }
-        }
-        png::ColorType::Rgb => {
-            for (src, dst) in bytes.chunks_exact(3).zip(bgra.chunks_exact_mut(4)) {
-                dst[0] = src[2];
-                dst[1] = src[1];
-                dst[2] = src[0];
-                dst[3] = 255;
-            }
-        }
-        _ => return None,
-    }
-    Some((bgra, info.width, info.height))
+    decode_image_data_url(data_url, 0)
 }

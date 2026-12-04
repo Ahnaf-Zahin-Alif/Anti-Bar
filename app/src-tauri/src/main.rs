@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 fn main() {
     anti_bar_lib::run();
@@ -17,7 +17,8 @@ mod tests {
         assert_eq!(parsed.glass_material, "frosted");
         assert!(parsed.hide_windows_taskbar);
         assert!(!parsed.use_win_key_for_launchpad);
-        assert_eq!(parsed.pinned_apps.len(), 4);
+        assert_eq!(parsed.notch_style, "notch");
+        assert!(parsed.pinned_apps.is_empty());
     }
 
     #[test]

@@ -4,6 +4,8 @@ pub mod desktop_widgets;
 pub mod dock;
 pub mod genie;
 #[cfg(windows)]
+pub mod gpui_host;
+#[cfg(windows)]
 pub mod notch;
 #[cfg(windows)]
 pub mod popover;
@@ -147,8 +149,9 @@ pub fn run_native_app() {
             spotlight::toggle();
         });
         sync_native_widgets(&cfg);
-        dock::update_config(cfg.clone());
-        notch::update_config(cfg);
+        popover::update_config(cfg.clone());
+        spotlight::update_config(cfg.clone());
+        gpui_host::push_config(cfg);
     }
 
     fn toggle_taskbar_and_save() {
@@ -164,10 +167,11 @@ pub fn run_native_app() {
         };
         let _ = crate::config::save_config(&updated);
         crate::dock_win::set_windows_taskbar_hidden(updated.hide_windows_taskbar);
-        dock::update_config(updated);
+        gpui_host::push_config(updated);
     }
 
     let _ = ACTIVE_CFG.set(Mutex::new(initial_cfg.clone()));
+    gpui_host::init_bus(initial_cfg.clone());
 
     crate::dock_win::set_windows_taskbar_hidden(initial_cfg.hide_windows_taskbar);
     crate::win_hook::set_win_key_hook_with_callback(initial_cfg.use_win_key_for_launchpad, || {
@@ -176,22 +180,9 @@ pub fn run_native_app() {
     sync_native_widgets(&initial_cfg);
 
     popover::init_popover();
+    popover::update_config(initial_cfg.clone());
     spotlight::init_spotlight();
-    dock::spawn_dock(
-        initial_cfg.clone(),
-        || launch_settings_app(),
-        || {
-            let h = TRAY_HWND.load(Ordering::SeqCst);
-            if h != 0 {
-                unsafe {
-                    let _ = PostMessageW(HWND(h as *mut _), WM_APP_TOGGLE_TASKBAR, WPARAM(0), LPARAM(0));
-                }
-            }
-        },
-    );
-    notch::spawn_notch(initial_cfg, |x, y| {
-        popover::toggle_at(x, y);
-    });
+    spotlight::update_config(initial_cfg.clone());
 
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(2));
@@ -229,8 +220,8 @@ pub fn run_native_app() {
                     );
                     let _ = DestroyMenu(hmenu);
                     match cmd.0 {
-                        1 => dock::toggle_visibility(),
-                        2 => notch::toggle_visibility(),
+                        1 => gpui_host::request_toggle_dock(),
+                        2 => gpui_host::request_toggle_notch(),
                         3 => toggle_taskbar_and_save(),
                         4 => spotlight::toggle(),
                         5 => launch_settings_app(),
@@ -238,6 +229,7 @@ pub fn run_native_app() {
                         7 => {
                             crate::dock_win::restore_taskbar_if_hidden();
                             PostQuitMessage(0);
+                            std::process::exit(0);
                         }
                         _ => {}
                     }
@@ -274,7 +266,7 @@ pub fn run_native_app() {
         }
     }
 
-    unsafe {
+    std::thread::spawn(move || unsafe {
         let cls = w!("AntiBarNativeTrayHostClass");
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -303,7 +295,7 @@ pub fn run_native_app() {
         TRAY_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
 
         let mut tip = [0u16; 128];
-        let label: Vec<u16> = "Anti-Bar Native (Dock + Notch)".encode_utf16().collect();
+        let label: Vec<u16> = "Anti-Bar (Dock + Notch)".encode_utf16().collect();
         let copy_len = label.len().min(127);
         tip[..copy_len].copy_from_slice(&label[..copy_len]);
 
@@ -325,5 +317,26 @@ pub fn run_native_app() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-    }
+    });
+
+    let dock_cfg = initial_cfg.clone();
+    let notch_cfg = initial_cfg;
+    gpui::Application::new().run(move |cx| {
+        dock::open_gpui_dock(
+            cx,
+            dock_cfg,
+            || launch_settings_app(),
+            || {
+                let h = TRAY_HWND.load(Ordering::SeqCst);
+                if h != 0 {
+                    unsafe {
+                        let _ = PostMessageW(HWND(h as *mut _), WM_APP_TOGGLE_TASKBAR, WPARAM(0), LPARAM(0));
+                    }
+                }
+            },
+        );
+        notch::open_gpui_notch(cx, notch_cfg, |x, y| {
+            popover::toggle_at(x, y);
+        });
+    });
 }

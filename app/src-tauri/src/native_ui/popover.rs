@@ -1,7 +1,8 @@
 #![cfg(windows)]
 
-use super::renderer::{LayeredCanvas, Rgba, WindowSlot};
+use super::renderer::{surface_palette, LayeredCanvas, Rgba, WindowSlot};
 use crate::audio_mixer::{self, AudioOutputDevice};
+use crate::config::AppConfig;
 use crate::system_panels::{
     self, BluetoothStatus, SystemStatus, WifiNetwork, WindowsNotificationItem,
 };
@@ -9,9 +10,9 @@ use std::sync::{Mutex, OnceLock};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, RegisterClassExW, SetForegroundWindow, SW_SHOW, WA_INACTIVE,
-    WM_ACTIVATE, WM_APP, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, LoadCursorW, RegisterClassExW, SetForegroundWindow, IDC_ARROW,
+    SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_POPOVER_SHOW: u32 = WM_APP + 30;
@@ -27,6 +28,7 @@ enum PopoverTab {
 }
 
 struct PopoverState {
+    cfg: AppConfig,
     x: i32,
     y: i32,
     tab: PopoverTab,
@@ -44,6 +46,7 @@ static POP_STATE: OnceLock<Mutex<PopoverState>> = OnceLock::new();
 pub fn init_popover() {
     let _ = POP_STATE.get_or_init(|| {
         Mutex::new(PopoverState {
+            cfg: AppConfig::default(),
             x: 780,
             y: 160,
             tab: PopoverTab::Control,
@@ -61,6 +64,7 @@ pub fn init_popover() {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wnd_proc),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: cls,
             ..Default::default()
         };
@@ -108,6 +112,17 @@ pub fn toggle_at(x: i32, y: i32) {
     refresh_async();
 }
 
+pub fn update_config(cfg: AppConfig) {
+    if let Some(cell) = POP_STATE.get() {
+        if let Ok(mut st) = cell.lock() {
+            st.cfg = cfg;
+        }
+    }
+    if POP_SLOT.is_visible() {
+        POP_SLOT.post(WM_APP_POPOVER_REFRESH);
+    }
+}
+
 pub fn hide() {
     POP_SLOT.set_visible(false, SW_SHOW);
 }
@@ -146,10 +161,11 @@ unsafe fn paint(hwnd: HWND, canvas: &mut LayeredCanvas) {
     if canvas.ensure_size(POP_W, POP_H).is_err() {
         return;
     }
+    let pal = surface_palette(&st.cfg.theme, &st.cfg.glass_material);
     canvas.begin_draw();
 
-    canvas.fill_rounded_rect(4.0, 4.0, (POP_W - 8) as f32, (POP_H - 8) as f32, 20.0, Rgba::new(0.07, 0.08, 0.11, 0.94));
-    canvas.stroke_rounded_rect(4.0, 4.0, (POP_W - 8) as f32, (POP_H - 8) as f32, 20.0, 1.0, Rgba::new(1.0, 1.0, 1.0, 0.16));
+    canvas.fill_rounded_rect(4.0, 4.0, (POP_W - 8) as f32, (POP_H - 8) as f32, pal.radius_dock, pal.bg);
+    canvas.stroke_rounded_rect(4.0, 4.0, (POP_W - 8) as f32, (POP_H - 8) as f32, pal.radius_dock, 1.0, pal.border);
 
     // Tabs
     let tabs = [
@@ -165,13 +181,9 @@ unsafe fn paint(hwnd: HWND, canvas: &mut LayeredCanvas) {
             102.0,
             28.0,
             9.0,
-            if active {
-                Rgba::new(0.24, 0.52, 0.96, 0.42)
-            } else {
-                Rgba::new(1.0, 1.0, 1.0, 0.06)
-            },
+            if active { pal.accent } else { pal.card },
         );
-        canvas.draw_text(label, tx, 16.0, 102.0, 28.0, 12.0, 1, 0, Rgba::new(1.0, 1.0, 1.0, 0.95));
+        canvas.draw_text(label, tx, 16.0, 102.0, 28.0, 12.0, 1, 0, pal.fg);
     }
 
     match st.tab {
@@ -179,20 +191,20 @@ unsafe fn paint(hwnd: HWND, canvas: &mut LayeredCanvas) {
             // Wi-Fi + Bluetooth pills
             let connected_wifi = st.wifi.iter().find(|w| w.connected);
             let wifi_on = connected_wifi.is_some();
-            canvas.fill_rounded_rect(18.0, 58.0, 158.0, 46.0, 12.0, if wifi_on { Rgba::new(0.20, 0.48, 0.95, 0.35) } else { Rgba::new(1.0, 1.0, 1.0, 0.06) });
+            canvas.fill_rounded_rect(18.0, 58.0, 158.0, 46.0, 12.0, if wifi_on { pal.accent } else { pal.card });
             let wifi_sub = connected_wifi.map(|w| w.ssid.as_str()).unwrap_or("Disconnected");
-            canvas.draw_text("Wi-Fi", 28.0, 62.0, 138.0, 20.0, 12.5, 1, -1, Rgba::new(1.0, 1.0, 1.0, 0.96));
-            canvas.draw_text(wifi_sub, 28.0, 80.0, 138.0, 18.0, 10.5, 0, -1, Rgba::new(0.75, 0.82, 0.94, 0.85));
+            canvas.draw_text("Wi-Fi", 28.0, 62.0, 138.0, 20.0, 12.5, 1, -1, pal.fg);
+            canvas.draw_text(wifi_sub, 28.0, 80.0, 138.0, 18.0, 10.5, 0, -1, pal.muted);
 
             let bt_on = st.bt.enabled;
-            canvas.fill_rounded_rect(184.0, 58.0, 158.0, 46.0, 12.0, if bt_on { Rgba::new(0.20, 0.48, 0.95, 0.35) } else { Rgba::new(1.0, 1.0, 1.0, 0.06) });
-            canvas.draw_text("Bluetooth", 194.0, 62.0, 138.0, 20.0, 12.5, 1, -1, Rgba::new(1.0, 1.0, 1.0, 0.96));
-            canvas.draw_text(if bt_on { "On" } else { "Off" }, 194.0, 80.0, 138.0, 18.0, 10.5, 0, -1, Rgba::new(0.75, 0.82, 0.94, 0.85));
+            canvas.fill_rounded_rect(184.0, 58.0, 158.0, 46.0, 12.0, if bt_on { pal.accent } else { pal.card });
+            canvas.draw_text("Bluetooth", 194.0, 62.0, 138.0, 20.0, 12.5, 1, -1, pal.fg);
+            canvas.draw_text(if bt_on { "On" } else { "Off" }, 194.0, 80.0, 138.0, 18.0, 10.5, 0, -1, pal.muted);
 
             // Brightness bar
-            canvas.fill_rounded_rect(18.0, 114.0, 324.0, 44.0, 12.0, Rgba::new(1.0, 1.0, 1.0, 0.06));
-            canvas.draw_text(&format!("Brightness ({}%)", st.brightness), 28.0, 116.0, 200.0, 20.0, 11.5, 1, -1, Rgba::new(1.0, 1.0, 1.0, 0.92));
-            canvas.fill_rounded_rect(28.0, 140.0, 304.0, 8.0, 4.0, Rgba::new(1.0, 1.0, 1.0, 0.14));
+            canvas.fill_rounded_rect(18.0, 114.0, 324.0, 44.0, 12.0, pal.card);
+            canvas.draw_text(&format!("Brightness ({}%)", st.brightness), 28.0, 116.0, 200.0, 20.0, 11.5, 1, -1, pal.fg);
+            canvas.fill_rounded_rect(28.0, 140.0, 304.0, 8.0, 4.0, pal.border);
             let bw = (304.0 * (st.brightness.clamp(0, 100) as f32 / 100.0)).max(8.0);
             canvas.fill_rounded_rect(28.0, 140.0, bw, 8.0, 4.0, Rgba::new(0.95, 0.82, 0.38, 0.95));
 
@@ -202,28 +214,28 @@ unsafe fn paint(hwnd: HWND, canvas: &mut LayeredCanvas) {
             } else {
                 "AC Power".into()
             };
-            canvas.draw_text(&bat_txt, 20.0, 166.0, 320.0, 20.0, 11.5, 0, -1, Rgba::new(0.75, 0.82, 0.92, 0.86));
+            canvas.draw_text(&bat_txt, 20.0, 166.0, 320.0, 20.0, 11.5, 0, -1, pal.muted);
 
             // Output Devices
-            canvas.draw_text("Audio Output", 20.0, 192.0, 320.0, 20.0, 12.0, 1, -1, Rgba::new(1.0, 1.0, 1.0, 0.95));
+            canvas.draw_text("Audio Output", 20.0, 192.0, 320.0, 20.0, 12.0, 1, -1, pal.fg);
             for (i, dev) in st.outputs.iter().take(4).enumerate() {
                 let ry = 216.0 + i as f32 * 34.0;
-                let bg = if dev.is_default { Rgba::new(0.24, 0.52, 0.96, 0.34) } else { Rgba::new(1.0, 1.0, 1.0, 0.05) };
+                let bg = if dev.is_default { pal.accent } else { pal.card };
                 canvas.fill_rounded_rect(18.0, ry, 324.0, 28.0, 8.0, bg);
-                canvas.draw_text(&dev.name, 28.0, ry, 304.0, 28.0, 11.5, 0, -1, Rgba::new(1.0, 1.0, 1.0, 0.92));
+                canvas.draw_text(&dev.name, 28.0, ry, 304.0, 28.0, 11.5, 0, -1, pal.fg);
             }
         }
         PopoverTab::Alerts => {
-            canvas.fill_rounded_rect(240.0, 56.0, 102.0, 24.0, 8.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
-            canvas.draw_text("Clear All", 240.0, 56.0, 102.0, 24.0, 11.0, 1, 0, Rgba::new(1.0, 1.0, 1.0, 0.90));
+            canvas.fill_rounded_rect(240.0, 56.0, 102.0, 24.0, 8.0, pal.card);
+            canvas.draw_text("Clear All", 240.0, 56.0, 102.0, 24.0, 11.0, 1, 0, pal.fg);
             if st.notifs.is_empty() {
-                canvas.draw_text("No new notifications", 20.0, 150.0, 320.0, 30.0, 13.0, 0, 0, Rgba::new(0.70, 0.76, 0.86, 0.85));
+                canvas.draw_text("No new notifications", 20.0, 150.0, 320.0, 30.0, 13.0, 0, 0, pal.muted);
             } else {
                 for (i, n) in st.notifs.iter().take(5).enumerate() {
                     let ry = 90.0 + i as f32 * 58.0;
-                    canvas.fill_rounded_rect(18.0, ry, 324.0, 50.0, 10.0, Rgba::new(1.0, 1.0, 1.0, 0.06));
-                    canvas.draw_text(&n.title, 28.0, ry + 4.0, 304.0, 20.0, 12.0, 1, -1, Rgba::new(1.0, 1.0, 1.0, 0.96));
-                    canvas.draw_text(&n.body, 28.0, ry + 24.0, 304.0, 20.0, 11.0, 0, -1, Rgba::new(0.74, 0.80, 0.90, 0.85));
+                    canvas.fill_rounded_rect(18.0, ry, 324.0, 50.0, 10.0, pal.card);
+                    canvas.draw_text(&n.title, 28.0, ry + 4.0, 304.0, 20.0, 12.0, 1, -1, pal.fg);
+                    canvas.draw_text(&n.body, 28.0, ry + 24.0, 304.0, 20.0, 11.0, 0, -1, pal.muted);
                 }
             }
         }
@@ -231,8 +243,8 @@ unsafe fn paint(hwnd: HWND, canvas: &mut LayeredCanvas) {
             let actions = [("Lock", "lock"), ("Sleep", "sleep"), ("Restart", "restart"), ("Shutdown", "shutdown")];
             for (i, (label, _)) in actions.iter().enumerate() {
                 let ry = 66.0 + i as f32 * 48.0;
-                canvas.fill_rounded_rect(18.0, ry, 324.0, 38.0, 10.0, Rgba::new(1.0, 1.0, 1.0, 0.07));
-                canvas.draw_text(label, 28.0, ry, 304.0, 38.0, 13.0, 1, 0, Rgba::new(1.0, 1.0, 1.0, 0.95));
+                canvas.fill_rounded_rect(18.0, ry, 324.0, 38.0, 10.0, pal.card);
+                canvas.draw_text(label, 28.0, ry, 304.0, 38.0, 13.0, 1, 0, pal.fg);
             }
         }
     }

@@ -132,4 +132,168 @@ pub fn sync_cards(cfg: &AppConfig) {
         let (sx, sy) = snap_widget_position(base, &rects, 14);
         rects.push(WidgetRect { x: sx, y: sy, ..base });
     }
+    #[cfg(windows)]
+    sync_cards_window(cfg, &rects);
+}
+
+#[cfg(windows)]
+fn sync_cards_window(cfg: &AppConfig, rects: &[WidgetRect]) {
+    use super::renderer::{monitor_rect_for_config, surface_palette, LayeredCanvas, WindowSlot};
+    use std::sync::{Mutex, OnceLock};
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, RegisterClassExW, SetTimer, ShowWindow, SW_SHOWNOACTIVATE,
+        WM_APP, WM_DESTROY, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+
+    const WM_APP_CARDS: u32 = WM_APP + 15;
+    static CARDS_SLOT: WindowSlot = WindowSlot::new();
+    static CARDS_STATE: OnceLock<Mutex<(AppConfig, Vec<WidgetRect>)>> = OnceLock::new();
+
+    let enabled = !rects.is_empty();
+    let store = CARDS_STATE.get_or_init(|| Mutex::new((cfg.clone(), rects.to_vec())));
+    if let Ok(mut g) = store.lock() {
+        *g = (cfg.clone(), rects.to_vec());
+    }
+    CARDS_SLOT.set_visible(enabled, SW_SHOWNOACTIVATE);
+    if enabled {
+        CARDS_SLOT.post(WM_APP_CARDS);
+    }
+    if !enabled || !CARDS_SLOT.try_begin_create() {
+        return;
+    }
+
+    std::thread::spawn(move || unsafe {
+        static CANVAS: OnceLock<Mutex<Option<LayeredCanvas>>> = OnceLock::new();
+
+        unsafe fn paint_cards(hwnd: HWND) {
+            let Some(state) = CARDS_STATE.get().and_then(|m| m.lock().ok()).map(|g| g.clone()) else {
+                return;
+            };
+            let (cfg, rects) = state;
+            if rects.is_empty() {
+                return;
+            }
+            let max_bottom = rects.iter().map(|r| r.y + r.h).max().unwrap_or(400);
+            let win_w = 348i32;
+            let win_h = (max_bottom - 100).max(160);
+            let mon = monitor_rect_for_config(&cfg, !cfg.hide_windows_taskbar);
+            let c_cell = CANVAS.get_or_init(|| Mutex::new(LayeredCanvas::new().ok()));
+            let Ok(mut cg) = c_cell.lock() else {
+                return;
+            };
+            let Some(canvas) = cg.as_mut() else {
+                return;
+            };
+            if canvas.ensure_size(win_w, win_h).is_err() {
+                return;
+            }
+            let pal = surface_palette(&cfg.theme, &cfg.glass_material);
+            let media = if cfg.vinyl_enabled {
+                Some(crate::system_panels::read_current_media())
+            } else {
+                None
+            };
+            canvas.begin_draw();
+            let mut idx = 0usize;
+            if cfg.vinyl_enabled {
+                if let Some(r) = rects.get(idx) {
+                    let y = (r.y - 110) as f32;
+                    canvas.fill_rounded_rect(4.0, y, r.w as f32, r.h as f32, 18.0, pal.bg);
+                    canvas.stroke_rounded_rect(4.0, y, r.w as f32, r.h as f32, 18.0, 1.0, pal.border);
+                    let m = media.as_ref();
+                    let title = m.filter(|x| !x.title.is_empty()).map(|x| x.title.as_str()).unwrap_or("Vinyl Player");
+                    let artist = m.filter(|x| !x.artist.is_empty()).map(|x| x.artist.as_str()).unwrap_or("No active track");
+                    canvas.draw_text("NOW PLAYING", 20.0, y + 14.0, 290.0, 18.0, 10.5, 1, -1, pal.muted);
+                    canvas.draw_text(title, 20.0, y + 40.0, 290.0, 24.0, 14.5, 1, -1, pal.fg);
+                    canvas.draw_text(artist, 20.0, y + 68.0, 290.0, 20.0, 12.0, 0, -1, pal.muted);
+                }
+                idx += 1;
+            }
+            if cfg.calendar_enabled {
+                if let Some(r) = rects.get(idx) {
+                    let y = (r.y - 110) as f32;
+                    canvas.fill_rounded_rect(4.0, y, r.w as f32, r.h as f32, 18.0, pal.bg);
+                    canvas.stroke_rounded_rect(4.0, y, r.w as f32, r.h as f32, 18.0, 1.0, pal.border);
+                    let lt = windows::Win32::System::SystemInformation::GetLocalTime();
+                    canvas.draw_text(&format!("Calendar · {:04}-{:02}-{:02}", lt.wYear, lt.wMonth, lt.wDay), 20.0, y + 14.0, 290.0, 20.0, 12.0, 1, -1, pal.fg);
+                    if cfg.agenda_items.is_empty() {
+                        canvas.draw_text("No upcoming events", 20.0, y + 52.0, 290.0, 22.0, 12.0, 0, -1, pal.muted);
+                    } else {
+                        for (i, ev) in cfg.agenda_items.iter().take(4).enumerate() {
+                            canvas.draw_text(&format!("{}  {}", ev.time, ev.title), 20.0, y + 48.0 + i as f32 * 24.0, 290.0, 20.0, 11.5, 0, -1, pal.muted);
+                        }
+                    }
+                }
+                idx += 1;
+            }
+            if cfg.memo_enabled {
+                if let Some(r) = rects.get(idx) {
+                    let y = (r.y - 110) as f32;
+                    canvas.fill_rounded_rect(4.0, y, r.w as f32, r.h as f32, 18.0, pal.bg);
+                    canvas.stroke_rounded_rect(4.0, y, r.w as f32, r.h as f32, 18.0, 1.0, pal.border);
+                    canvas.draw_text(&cfg.memo_title, 20.0, y + 14.0, 290.0, 20.0, 12.5, 1, -1, pal.fg);
+                    for (i, todo) in cfg.memo_todos.iter().take(4).enumerate() {
+                        let mark = if todo.done { "[x]" } else { "[ ]" };
+                        canvas.draw_text(&format!("{} {}", mark, todo.text), 20.0, y + 46.0 + i as f32 * 24.0, 290.0, 20.0, 11.5, 0, -1, pal.muted);
+                    }
+                }
+            }
+            canvas.end_draw_and_present(hwnd, mon.left + 40, mon.top + 110);
+        }
+
+        unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            match msg {
+                WM_TIMER | WM_APP_CARDS => {
+                    if CARDS_SLOT.is_visible() {
+                        paint_cards(hwnd);
+                    }
+                    LRESULT(0)
+                }
+                WM_DESTROY => {
+                    CARDS_SLOT.set_destroyed();
+                    LRESULT(0)
+                }
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+        }
+
+        let cls = w!("AntiBarDesktopCardsClass");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wnd_proc),
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        let Ok(hwnd) = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+            cls,
+            w!("Anti-Bar Desktop Cards"),
+            WS_POPUP,
+            40,
+            110,
+            348,
+            640,
+            None,
+            None,
+            None,
+            None,
+        ) else {
+            CARDS_SLOT.set_destroyed();
+            return;
+        };
+        CARDS_SLOT.set_created(hwnd, true);
+        let _ = SetTimer(hwnd, 1, 5_000, None);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        CARDS_SLOT.post(WM_APP_CARDS);
+
+        let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+        while windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
+            windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+        }
+    });
 }

@@ -1,16 +1,25 @@
 {
- "start": "2026-11-25T13:31:45.048Z",
- "round": 0,
+ "start": "2026-12-04T18:45:06.496Z",
+ "round": 1,
  "idle": 0,
  "errors": 0,
  "status": "pass",
  "history": [
   {
-   "at": "2026-11-25T13:57:37.844Z",
+   "at": "2026-12-04T18:47:13.470Z",
+   "mode": "manual",
+   "status": "fail",
+   "fails": 1,
+   "round": 1,
+   "reused": false,
+   "stopHookActive": false
+  },
+  {
+   "at": "2026-12-04T18:49:33.923Z",
    "mode": "manual",
    "status": "pass",
    "fails": 0,
-   "round": 0,
+   "round": 1,
    "reused": false,
    "stopHookActive": false
   }
@@ -21,23 +30,27 @@
   "url": null,
   "root": null,
   "kind": "software",
-  "category": "Windows glass dock, notch, and spotlight",
-  "primary": "Download Anti-Bar",
+  "category": null,
+  "primary": null,
   "rounds": 3,
-  "start": "2026-11-25T13:31:45.048Z",
+  "start": "2026-12-04T18:45:06.496Z",
   "by": "gate.mjs --start"
  },
  "manual": true,
- "fp": "df87afdf4770ba02",
+ "roundKey": "bb002a05a455a3e9:da39a3ee",
+ "roundFree": false,
+ "idleFree": false,
+ "blockKey": null,
+ "fp": "53151541773b839e",
  "page": "index.html",
  "found": {
   "fails": [],
   "warns": [
    {
-    "check": "copy-actions",
-    "where": "(the page)",
-    "msg": "the main action \"Download Anti-Bar\" does not read word for word the same in the nav or hero and the closing section",
-    "fix": "few actions, one wording: at most 2 in the hero, the main action word for word in nav, hero and close",
+    "check": "copy-headings",
+    "where": "div.group:nth-of-type(1) > div.grid > article.card.card--row:nth-of-type(2) > h3 \"Spotlight app search\"",
+    "msg": "\"Spotlight app search\" names no product, part, place or section (the one brand line a page may have)",
+    "fix": "name the thing in every heading: the product, a part, the place or a section noun",
     "widths": [
      1440
     ],
@@ -51,56 +64,6 @@
     "widths": [
      1440,
      390
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "links",
-    "where": "header.nav.nav--centre > div.wrap.nav__bar > div.nav__actions > a.btn.btn--primary \"Get Anti-Bar\"",
-    "msg": "\"Get Anti-Bar\" only scrolls to #runtime, where nothing completes it",
-    "fix": "point every link at a real section, page or file",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "links",
-    "where": "div.hero-text.grid > div.hero__text.span-5 > div.btn-row > a.btn.btn--primary \"Get Anti-Bar\"",
-    "msg": "\"Get Anti-Bar\" only scrolls to #runtime, where nothing completes it",
-    "fix": "point every link at a real section, page or file",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "links",
-    "where": "footer#contact > div.wrap > div.closing__cta.close--type > a.btn.btn--primary \"Get Anti-Bar\"",
-    "msg": "\"Get Anti-Bar\" only scrolls to #runtime, where nothing completes it",
-    "fix": "point every link at a real section, page or file",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "nav-labels",
-    "where": "header.nav.nav--centre > div.wrap.nav__bar > a.nav__logo \"Anti-Bar\"",
-    "msg": "\"Anti-Bar\" opens a section headed \"Glass dock and notch for Windows\"",
-    "fix": "name each nav link after the heading of the section it opens",
-    "widths": [
-     1440
-    ],
-    "from": "consistency"
-   },
-   {
-    "check": "nav-labels",
-    "where": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(3) > a.nav__link \"Runtime\"",
-    "msg": "\"Runtime\" opens a section headed \"Native Win32 speed\"",
-    "fix": "name each nav link after the heading of the section it opens",
-    "widths": [
-     1440
     ],
     "from": "consistency"
    },
@@ -147,12 +110,12 @@
   ],
   "crashed": [],
   "seconds": {
-   "consistency": 111,
-   "layout": 4
+   "consistency": 120,
+   "layout": 5
   }
  },
  "open": [],
  "waived": [],
- "warnCount": 11,
- "at": "2026-11-25T13:57:37.845Z"
+ "warnCount": 6,
+ "at": "2026-12-04T18:49:33.923Z"
 }

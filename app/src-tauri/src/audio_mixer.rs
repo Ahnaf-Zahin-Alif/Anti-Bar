@@ -393,3 +393,122 @@ pub fn set_default_output_device(device_id: &str) -> Result<(), String> {
 pub fn set_default_output_device(_device_id: &str) -> Result<(), String> {
     Ok(())
 }
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicStatus {
+    pub available: bool,
+    pub muted: bool,
+    pub in_use: bool,
+}
+
+#[cfg(windows)]
+pub fn get_master_volume() -> (f32, bool) {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+    let _com = ComGuard::init();
+    unsafe {
+        let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return (0.5, false);
+        };
+        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
+            return (0.5, false);
+        };
+        if let Ok(ep) = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+            let vol = clamp_volume(ep.GetMasterVolumeLevelScalar().unwrap_or(0.5));
+            let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            return (vol, muted);
+        }
+    }
+    (0.5, false)
+}
+
+#[cfg(not(windows))]
+pub fn get_master_volume() -> (f32, bool) {
+    (0.5, false)
+}
+
+#[cfg(windows)]
+pub fn get_mic_status() -> MicStatus {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eCapture, eCommunications, AudioSessionStateActive, IAudioSessionManager2,
+        IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+    let _com = ComGuard::init();
+    unsafe {
+        let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return MicStatus::default();
+        };
+        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) else {
+            return MicStatus::default();
+        };
+        let muted = device
+            .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+            .ok()
+            .and_then(|ep| ep.GetMute().ok())
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+
+        let mut in_use = false;
+        if let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
+            if let Ok(enum_s) = mgr.GetSessionEnumerator() {
+                let count = enum_s.GetCount().unwrap_or(0);
+                for i in 0..count {
+                    if let Ok(ctrl) = enum_s.GetSession(i) {
+                        if ctrl.GetState().ok() == Some(AudioSessionStateActive) {
+                            in_use = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        MicStatus {
+            available: true,
+            muted,
+            in_use,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn get_mic_status() -> MicStatus {
+    MicStatus::default()
+}
+
+#[cfg(windows)]
+pub fn toggle_mic_mute() -> Result<bool, String> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eCapture, eCommunications, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+
+    let _com = ComGuard::init();
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eCommunications)
+            .map_err(|e| e.to_string())?;
+        let ep: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        let cur = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+        let next = !cur;
+        ep.SetMute(next, std::ptr::null()).map_err(|e| e.to_string())?;
+        Ok(next)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn toggle_mic_mute() -> Result<bool, String> {
+    Ok(false)
+}

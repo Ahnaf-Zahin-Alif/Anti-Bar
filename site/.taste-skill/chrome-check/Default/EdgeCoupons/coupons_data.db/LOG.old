@@ -1,5 +1,6 @@
-2026/11/25-19:53:57.266 1984 Creating DB E:\Code\Hudai\windows project\site\.taste-skill\chrome-check\Default\EdgeCoupons/coupons_data.db since it was missing.
-2026/11/25-19:53:57.280 1984 Reusing MANIFEST E:\Code\Hudai\windows project\site\.taste-skill\chrome-check\Default\EdgeCoupons/coupons_data.db/MANIFEST-000001
-2026/11/25-19:53:57.402 4e90 Level-0 table #5: started
-2026/11/25-19:53:57.414 4e90 Level-0 table #5: 683284 bytes OK
-2026/11/25-19:53:57.416 4e90 Delete type=0 #3
+2026/11/28-18:18:54.592 5770 Reusing MANIFEST E:\Code\Hudai\windows project\Anti-Bar\site\.taste-skill\chrome-check\Default\EdgeCoupons/coupons_data.db/MANIFEST-000001
+2026/11/28-18:18:54.593 5770 Recovering log #26
+2026/11/28-18:18:54.593 5770 Reusing old log E:\Code\Hudai\windows project\Anti-Bar\site\.taste-skill\chrome-check\Default\EdgeCoupons/coupons_data.db/000026.log 
+2026/11/28-18:18:54.615 4914 Level-0 table #30: started
+2026/11/28-18:18:54.617 4914 Level-0 table #30: 683399 bytes OK
+2026/11/28-18:18:54.619 4914 Delete type=0 #26

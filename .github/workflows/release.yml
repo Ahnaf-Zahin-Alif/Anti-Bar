@@ -33,13 +33,13 @@ jobs:
           npx tsc --noEmit
           npm run build
 
-      - name: Run Rust unit tests
-        working-directory: app/src-tauri
-        run: cargo test --bin anti-bar
-
       - name: Build native Direct2D binary
         working-directory: app/src-tauri
         run: cargo build --release --bin anti-bar-native --no-default-features
+
+      - name: Run Rust unit tests
+        working-directory: app/src-tauri
+        run: cargo test --bin anti-bar
 
       - name: Build Windows NSIS installer & binary
         working-directory: app

@@ -50,10 +50,26 @@ pub struct AppConfig {
     pub monitor_name: String,
     #[serde(default)]
     pub show_dock_clock: bool,        // optional clock + notifications pill in Dock
+    #[serde(default)]
+    pub show_dock_separator: bool,    // divider between pinned and running apps
+    #[serde(default)]
+    pub show_dock_utilities: bool,    // Downloads & Recycle Bin tiles on Dock
     pub genie_effect: bool,
     pub use_win_key_for_launchpad: bool, // opt-in, default false
     pub notch_enabled: bool,
+    #[serde(default)]
+    pub notch_style: String,          // "notch" | "island"
+    #[serde(default)]
+    pub notch_expand_mode: String,    // "click" | "hover"
     pub show_lyrics: bool,
+    pub use_12_hour_clock: bool,
+    pub notch_clipboard_capture: bool,
+    pub prayer_enabled: bool,
+    pub prayer_city: String,
+    pub prayer_latitude: f64,
+    pub prayer_longitude: f64,
+    pub prayer_method: String,        // "Karachi" | "MWL" | "ISNA" | "Egyptian" | "UmmAlQura"
+    pub prayer_reminder_minutes: u32, // 0, 5, 10, 15..30
     pub downloads_view: String,       // "grid" | "list"
     pub pinned_apps: Vec<PinnedApp>,
     // Milestone 3 widget config
@@ -91,41 +107,24 @@ impl Default for AppConfig {
             monitor_mode: "primary".into(),
             monitor_name: String::new(),
             show_dock_clock: false,
+            show_dock_separator: true,
+            show_dock_utilities: true,
             genie_effect: true,
             use_win_key_for_launchpad: false,
             notch_enabled: true,
+            notch_style: "notch".into(),
+            notch_expand_mode: "click".into(),
             show_lyrics: true,
+            use_12_hour_clock: true,
+            notch_clipboard_capture: false,
+            prayer_enabled: true,
+            prayer_city: "Dhaka".into(),
+            prayer_latitude: 23.8103,
+            prayer_longitude: 90.4125,
+            prayer_method: "Karachi".into(),
+            prayer_reminder_minutes: 10,
             downloads_view: "grid".into(),
-            pinned_apps: vec![
-                PinnedApp {
-                    id: "explorer".into(),
-                    name: "File Explorer".into(),
-                    path: "explorer.exe".into(),
-                    args: None,
-                    icon_data_url: None,
-                },
-                PinnedApp {
-                    id: "edge".into(),
-                    name: "Microsoft Edge".into(),
-                    path: "msedge.exe".into(),
-                    args: None,
-                    icon_data_url: None,
-                },
-                PinnedApp {
-                    id: "terminal".into(),
-                    name: "Terminal".into(),
-                    path: "wt.exe".into(),
-                    args: None,
-                    icon_data_url: None,
-                },
-                PinnedApp {
-                    id: "notepad".into(),
-                    name: "Notepad".into(),
-                    path: "notepad.exe".into(),
-                    args: None,
-                    icon_data_url: None,
-                },
-            ],
+            pinned_apps: Vec::new(),
             clock_enabled: false,
             clock_style: "liquid".into(),
             clock_align: "center".into(),
@@ -153,9 +152,22 @@ impl Default for AppConfig {
 }
 
 pub fn app_data_dir() -> PathBuf {
+    static MIGRATED: std::sync::Once = std::sync::Once::new();
     let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("com.antibar.app");
     let _ = fs::create_dir_all(&dir);
+    MIGRATED.call_once(|| {
+        let legacy = base.join("com.orbit.app");
+        if legacy.exists() {
+            for name in ["config.json", "clipboard-history.json", "shelf-items.json"] {
+                let dst = dir.join(name);
+                let src = legacy.join(name);
+                if !dst.exists() && src.exists() {
+                    let _ = fs::copy(&src, &dst);
+                }
+            }
+        }
+    });
     dir
 }
 
@@ -196,6 +208,32 @@ pub fn sanitize_config(cfg: &mut AppConfig) {
     if !matches!(cfg.monitor_mode.as_str(), "primary" | "cursor" | "custom") {
         cfg.monitor_mode = "primary".into();
     }
+    if cfg.notch_style != "island" {
+        cfg.notch_style = "notch".into();
+    }
+    if cfg.notch_expand_mode != "hover" {
+        cfg.notch_expand_mode = "click".into();
+    }
+    if !cfg.prayer_latitude.is_finite() {
+        cfg.prayer_latitude = 23.8103;
+    } else {
+        cfg.prayer_latitude = cfg.prayer_latitude.clamp(-66.0, 66.0);
+    }
+    if !cfg.prayer_longitude.is_finite() {
+        cfg.prayer_longitude = 90.4125;
+    } else {
+        cfg.prayer_longitude = cfg.prayer_longitude.clamp(-180.0, 180.0);
+    }
+    if !matches!(
+        cfg.prayer_method.as_str(),
+        "Karachi" | "MWL" | "ISNA" | "Egyptian" | "UmmAlQura"
+    ) {
+        cfg.prayer_method = "Karachi".into();
+    }
+    if cfg.prayer_city.trim().is_empty() {
+        cfg.prayer_city = "Dhaka".into();
+    }
+    cfg.prayer_reminder_minutes = cfg.prayer_reminder_minutes.clamp(0, 30);
     cfg.language = "en".into();
 }
 
@@ -241,12 +279,25 @@ mod tests {
     #[test]
     fn default_config_roundtrip() {
         let cfg = AppConfig::default();
+        assert!(!cfg.notch_clipboard_capture);
+        assert!(config_path().to_string_lossy().contains("com.antibar.app"));
+        assert!(cfg.show_dock_separator);
+        assert_eq!(cfg.notch_expand_mode, "click");
         let json = serde_json::to_string(&cfg).expect("serialize");
         let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed.icon_size, 48);
         assert_eq!(parsed.glass_material, "frosted");
         assert!(parsed.hide_windows_taskbar);
         assert!(!parsed.use_win_key_for_launchpad);
-        assert_eq!(parsed.pinned_apps.len(), 4);
+        assert_eq!(parsed.notch_style, "notch");
+        assert!(parsed.pinned_apps.is_empty());
+
+        let mut custom = cfg;
+        custom.notch_expand_mode = "hover".into();
+        sanitize_config(&mut custom);
+        assert_eq!(custom.notch_expand_mode, "hover");
+        custom.notch_expand_mode = "invalid".into();
+        sanitize_config(&mut custom);
+        assert_eq!(custom.notch_expand_mode, "click");
     }
 }

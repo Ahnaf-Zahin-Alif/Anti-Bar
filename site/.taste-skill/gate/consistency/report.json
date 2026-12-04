@@ -1,8 +1,8 @@
 {
- "page": "E:\\Code\\Hudai\\windows project\\site\\index.html",
+ "page": "E:\\Code\\Hudai\\windows project\\Anti-Bar\\site\\index.html",
  "url": "http://127.0.0.1:5200/site/index.html",
- "at": "2026-11-25T13:55:43.300Z",
- "out": "E:\\Code\\Hudai\\windows project\\site\\.taste-skill\\gate\\consistency",
+ "at": "2026-12-04T18:47:29.685Z",
+ "out": "E:\\Code\\Hudai\\windows project\\Anti-Bar\\site\\.taste-skill\\gate\\consistency",
  "widths": [
   {
    "width": 1440,
@@ -12,13 +12,14 @@
    "errors": [],
    "findings": [
     {
-     "check": "copy-actions",
+     "check": "copy-headings",
      "sev": "WARN",
-     "sel": "(the page)",
-     "text": "",
-     "msg": "the main action \"Download Anti-Bar\" does not read word for word the same in the nav or hero and the closing section",
-     "stop": null,
-     "fix": "few actions, one wording: at most 2 in the hero, the main action word for word in nav, hero and close"
+     "sel": "div.group:nth-of-type(1) > div.grid > article.card.card--row:nth-of-type(2) > h3",
+     "text": "Spotlight app search",
+     "msg": "\"Spotlight app search\" names no product, part, place or section (the one brand line a page may have)",
+     "stop": 2,
+     "crop": "1440-02-copy-headings.jpg",
+     "fix": "name the thing in every heading: the product, a part, the place or a section noun"
     },
     {
      "check": "section-gaps",
@@ -27,58 +28,8 @@
      "text": "",
      "stop": 9,
      "msg": "251px between these sections, +36% against the median 184px of gaps at a change of ground",
-     "crop": "1440-07-section-gaps.jpg",
+     "crop": "1440-03-section-gaps.jpg",
      "fix": "use one gap between sections (all within 25% of each other)"
-    },
-    {
-     "check": "links",
-     "sev": "WARN",
-     "sel": "header.nav.nav--centre > div.wrap.nav__bar > div.nav__actions > a.btn.btn--primary",
-     "text": "Get Anti-Bar",
-     "msg": "\"Get Anti-Bar\" only scrolls to #runtime, where nothing completes it",
-     "stop": 0,
-     "crop": "1440-01-links.jpg",
-     "fix": "point every link at a real section, page or file"
-    },
-    {
-     "check": "links",
-     "sev": "WARN",
-     "sel": "div.hero-text.grid > div.hero__text.span-5 > div.btn-row > a.btn.btn--primary",
-     "text": "Get Anti-Bar",
-     "msg": "\"Get Anti-Bar\" only scrolls to #runtime, where nothing completes it",
-     "stop": 0,
-     "crop": "1440-02-links.jpg",
-     "fix": "point every link at a real section, page or file"
-    },
-    {
-     "check": "links",
-     "sev": "WARN",
-     "sel": "footer#contact > div.wrap > div.closing__cta.close--type > a.btn.btn--primary",
-     "text": "Get Anti-Bar",
-     "msg": "\"Get Anti-Bar\" only scrolls to #runtime, where nothing completes it",
-     "stop": 7,
-     "crop": "1440-06-links.jpg",
-     "fix": "point every link at a real section, page or file"
-    },
-    {
-     "check": "nav-labels",
-     "sev": "WARN",
-     "sel": "header.nav.nav--centre > div.wrap.nav__bar > a.nav__logo",
-     "text": "Anti-Bar",
-     "msg": "\"Anti-Bar\" opens a section headed \"Glass dock and notch for Windows\"",
-     "stop": 0,
-     "crop": "1440-03-nav-labels.jpg",
-     "fix": "name each nav link after the heading of the section it opens"
-    },
-    {
-     "check": "nav-labels",
-     "sev": "WARN",
-     "sel": "div.wrap.nav__bar > nav.nav__links > div.nav__item:nth-of-type(3) > a.nav__link",
-     "text": "Runtime",
-     "msg": "\"Runtime\" opens a section headed \"Native Win32 speed\"",
-     "stop": 0,
-     "crop": "1440-04-nav-labels.jpg",
-     "fix": "name each nav link after the heading of the section it opens"
     },
     {
      "check": "nav-current",
@@ -87,7 +38,7 @@
      "text": "",
      "stop": 1,
      "msg": "the nav stays on screen with 4 links to the page's sections, but never marks the one you are in (no link changes as the page scrolls)",
-     "crop": "1440-05-nav-current.jpg",
+     "crop": "1440-01-nav-current.jpg",
      "fix": "mark the link of the section on screen (a colour, a weight or a line under it) as the visitor scrolls"
     },
     {
@@ -97,7 +48,7 @@
      "text": "get anti-bar",
      "stop": 10,
      "msg": "\"get anti-bar\" shows 2 times on the first screen at 1440px (nav, hero): the nav's button and the hero's; nothing else on the screen may repeat it",
-     "crop": "1440-08-action-repeat.jpg",
+     "crop": "1440-04-action-repeat.jpg",
      "fix": "show the action once a screen besides the nav's button: the hero's, the close's or the phone bar's, never all at once"
     },
     {
@@ -184,7 +135,7 @@
  },
  "counts": {
   "FAIL": 0,
-  "WARN": 12
+  "WARN": 7
  },
  "checks": {
   "assets": "PASS",
@@ -236,9 +187,9 @@
   "pricing-tiers": "PASS",
   "copy-headline": "PASS",
   "copy-fact": "PASS",
-  "copy-headings": "PASS",
+  "copy-headings": "WARN",
   "copy-buttons": "PASS",
-  "copy-actions": "WARN",
+  "copy-actions": "PASS",
   "heading-scale": "PASS",
   "stagger": "PASS",
   "top-stagger": "PASS",
@@ -254,13 +205,13 @@
   "section-gaps": "WARN",
   "proximity": "PASS",
   "hole": "PASS",
-  "links": "WARN",
+  "links": "PASS",
   "forms": "not checked",
   "photo-upscale": "PASS",
   "photo-set": "PASS",
   "photo-credit": "PASS",
   "nav-family": "PASS",
-  "nav-labels": "WARN",
+  "nav-labels": "PASS",
   "link-styles": "PASS",
   "heading-align": "PASS",
   "label-centre": "PASS",

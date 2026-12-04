@@ -3,9 +3,9 @@
  "url": null,
  "root": null,
  "kind": "software",
- "category": "Windows glass dock, notch, and spotlight",
- "primary": "Download Anti-Bar",
+ "category": null,
+ "primary": null,
  "rounds": 3,
- "start": "2026-11-25T13:31:45.048Z",
+ "start": "2026-12-04T18:45:06.496Z",
  "by": "gate.mjs --start"
 }

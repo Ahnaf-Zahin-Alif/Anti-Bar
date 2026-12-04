@@ -197,6 +197,23 @@ impl Drop for OwnedHGlobal {
 }
 
 #[cfg(windows)]
+pub fn is_clipboard_monitor_excluded() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::DataExchange::{
+        IsClipboardFormatAvailable, RegisterClipboardFormatW,
+    };
+    unsafe {
+        let fmt = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        fmt != 0 && IsClipboardFormatAvailable(fmt).is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_clipboard_monitor_excluded() -> bool {
+    false
+}
+
+#[cfg(windows)]
 pub fn read_clipboard_unicode_text() -> Option<String> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::DataExchange::{GetClipboardData, IsClipboardFormatAvailable};

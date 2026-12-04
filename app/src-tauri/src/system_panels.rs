@@ -297,7 +297,7 @@ pub fn winhttp_get(host: &str, path_and_query: &str, accept: &str) -> Result<Str
     }
 
     unsafe {
-        let ua = HSTRING::from("AntiBar/0.1.0");
+        let ua = HSTRING::from("Anti-Bar/0.1.0");
         let session = WinHttpOpen(
             &ua,
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -1013,4 +1013,73 @@ pub fn set_brightness(percent: u32) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn set_brightness(_percent: u32) -> Result<(), String> {
     Err("Brightness control is only supported on Windows".into())
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemStats {
+    pub cpu_percent: u32,
+    pub ram_percent: u32,
+    pub ram_used_gb: f32,
+    pub ram_total_gb: f32,
+}
+
+pub fn compute_cpu_percent(idle_delta: u64, total_delta: u64) -> u32 {
+    if total_delta == 0 {
+        return 0;
+    }
+    let busy = total_delta.saturating_sub(idle_delta);
+    (((busy as f64 / total_delta as f64) * 100.0).round() as u32).min(100)
+}
+
+#[cfg(windows)]
+pub fn read_system_stats() -> SystemStats {
+    use std::sync::{Mutex, OnceLock};
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows::Win32::System::Threading::GetSystemTimes;
+
+    static PREV_CPU: OnceLock<Mutex<Option<(u64, u64)>>> = OnceLock::new();
+    let ft_u64 = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | (f.dwLowDateTime as u64);
+
+    let mut cpu_percent = 0;
+    unsafe {
+        let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        if GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).is_ok() {
+            let idle_u = ft_u64(idle);
+            let total_u = ft_u64(kernel).saturating_add(ft_u64(user));
+            let cell = PREV_CPU.get_or_init(|| Mutex::new(None));
+            if let Ok(mut g) = cell.lock() {
+                if let Some((pi, pt)) = *g {
+                    cpu_percent = compute_cpu_percent(idle_u.saturating_sub(pi), total_u.saturating_sub(pt));
+                }
+                *g = Some((idle_u, total_u));
+            }
+        }
+    }
+
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    let (mut ram_percent, mut ram_used_gb, mut ram_total_gb) = (0, 0.0, 0.0);
+    unsafe {
+        if GlobalMemoryStatusEx(&mut mem).is_ok() {
+            ram_percent = mem.dwMemoryLoad.min(100);
+            let gb = 1024.0_f64 * 1024.0 * 1024.0;
+            ram_total_gb = (mem.ullTotalPhys as f64 / gb) as f32;
+            ram_used_gb = (mem.ullTotalPhys.saturating_sub(mem.ullAvailPhys) as f64 / gb) as f32;
+        }
+    }
+
+    SystemStats {
+        cpu_percent,
+        ram_percent,
+        ram_used_gb,
+        ram_total_gb,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn read_system_stats() -> SystemStats {
+    SystemStats::default()
 }

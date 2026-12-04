@@ -304,7 +304,7 @@ pub fn enumerate_running_windows() -> Vec<RunningWindow> {
         ) {
             return BOOL(1);
         }
-        if title.starts_with("Anti-Bar") {
+        if title.starts_with("Orbit") || title.starts_with("Anti-Bar") {
             return BOOL(1);
         }
 
@@ -580,7 +580,8 @@ pub fn is_fullscreen_active() -> bool {
     };
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowRect, IsWindowVisible,
+        GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, IsWindowVisible,
+        IsZoomed, GWL_STYLE, WS_CAPTION,
     };
 
     unsafe {
@@ -600,6 +601,12 @@ pub fn is_fullscreen_active() -> bool {
             cname.as_str(),
             "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
         ) {
+            return false;
+        }
+        // Maximized desktop windows fill rcMonitor when the taskbar is hidden;
+        // only borderless/captionless full-screen windows should count as fullscreen.
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        if IsZoomed(fg).as_bool() && (style & WS_CAPTION.0) == WS_CAPTION.0 {
             return false;
         }
         let mut wr = RECT::default();
@@ -1293,3 +1300,119 @@ pub fn set_window_click_through(hwnd_raw: isize, click_through: bool) {
 
 #[cfg(not(windows))]
 pub fn set_window_click_through(_hwnd_raw: isize, _click_through: bool) {}
+
+#[cfg(windows)]
+pub fn resolve_lnk_target(lnk_path: &Path) -> Option<String> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, STGM,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf: IPersistFile = link.cast().ok()?;
+        let hpath = HSTRING::from(lnk_path.to_string_lossy().as_ref());
+        pf.Load(&hpath, STGM(0)).ok()?;
+        let mut buf = [0u16; 512];
+        if link
+            .GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .is_ok()
+        {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let target = String::from_utf16_lossy(&buf[..end]);
+            if !target.trim().is_empty() {
+                return Some(target);
+            }
+        }
+        // CLSID / Shell shortcuts (e.g. localized File Explorer) store their host exe in icon location.
+        let mut icon_buf = [0u16; 512];
+        let mut icon_idx = 0i32;
+        if link.GetIconLocation(&mut icon_buf, &mut icon_idx).is_ok() {
+            let end = icon_buf.iter().position(|&c| c == 0).unwrap_or(icon_buf.len());
+            let mut icon_path = String::from_utf16_lossy(&icon_buf[..end]);
+            if let Ok(sys_root) = std::env::var("SystemRoot") {
+                icon_path = icon_path
+                    .replace("%windir%", &sys_root)
+                    .replace("%SystemRoot%", &sys_root);
+            }
+            if icon_path.to_ascii_lowercase().ends_with(".exe") && Path::new(&icon_path).exists() {
+                return Some(icon_path);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+pub fn read_windows_taskbar_pinned() -> Vec<crate::config::PinnedApp> {
+    use std::time::SystemTime;
+    static PIN_CACHE: OnceLock<Mutex<(Option<SystemTime>, Vec<crate::config::PinnedApp>)>> =
+        OnceLock::new();
+
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let dir = Path::new(&appdata)
+        .join("Microsoft")
+        .join("Internet Explorer")
+        .join("Quick Launch")
+        .join("User Pinned")
+        .join("TaskBar");
+    let mtime = fs::metadata(&dir).and_then(|m| m.modified()).ok();
+    let cache = PIN_CACHE.get_or_init(|| Mutex::new((None, Vec::new())));
+    if let Ok(g) = cache.lock() {
+        if mtime.is_some() && g.0 == mtime && !g.1.is_empty() {
+            return g.1.clone();
+        }
+    }
+
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut lnks: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("lnk"))
+        })
+        .collect();
+    lnks.sort();
+
+    let list: Vec<crate::config::PinnedApp> = lnks
+        .into_iter()
+        .filter_map(|lnk| {
+            let name = lnk.file_stem()?.to_string_lossy().to_string();
+            let lnk_str = lnk.to_string_lossy().to_string();
+            let target = resolve_lnk_target(&lnk).unwrap_or_else(|| lnk_str.clone());
+            let icon_data_url = extract_path_icon_data_url(&target)
+                .or_else(|| extract_path_icon_data_url(&lnk_str));
+            Some(crate::config::PinnedApp {
+                id: format!("tb:{}", name.to_ascii_lowercase()),
+                name,
+                path: if Path::new(&target).exists() {
+                    target
+                } else {
+                    lnk_str
+                },
+                args: None,
+                icon_data_url,
+            })
+        })
+        .collect();
+
+    if let Ok(mut g) = cache.lock() {
+        *g = (mtime, list.clone());
+    }
+    list
+}
+
+#[cfg(not(windows))]
+pub fn read_windows_taskbar_pinned() -> Vec<crate::config::PinnedApp> {
+    Vec::new()
+}

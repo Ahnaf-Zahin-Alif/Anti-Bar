@@ -1,15 +1,19 @@
 #![cfg(windows)]
 
-use super::renderer::{monitor_rect_for_config, LayeredCanvas, Rgba, WindowSlot};
+use super::renderer::{
+    monitor_rect_for_config, surface_palette, LayeredCanvas, WindowSlot,
+};
+use crate::config::AppConfig;
 use crate::dock_win;
 use crate::spotlight::{self, SpotlightEntry};
 use std::sync::{Mutex, OnceLock};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, PostMessageW, RegisterClassExW, SetForegroundWindow, SW_SHOW,
-    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, LoadCursorW, PostMessageW, RegisterClassExW,
+    SetForegroundWindow, IDC_ARROW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR,
+    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_SPOT_SHOW: u32 = WM_APP + 40;
@@ -32,6 +36,7 @@ impl IndexState {
 }
 
 struct SpotlightState {
+    cfg: AppConfig,
     query: String,
     math_answer: Option<String>,
     results: Vec<SpotlightEntry>,
@@ -45,6 +50,7 @@ static SPOT_STATE: OnceLock<Mutex<SpotlightState>> = OnceLock::new();
 pub fn init_spotlight() {
     let _ = SPOT_STATE.get_or_init(|| {
         Mutex::new(SpotlightState {
+            cfg: AppConfig::default(),
             query: String::new(),
             math_answer: None,
             results: Vec::new(),
@@ -58,6 +64,7 @@ pub fn init_spotlight() {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wnd_proc),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: cls,
             ..Default::default()
         };
@@ -119,6 +126,17 @@ pub fn toggle() {
     SPOT_SLOT.post(WM_APP_SPOT_SHOW);
 }
 
+pub fn update_config(cfg: AppConfig) {
+    if let Some(cell) = SPOT_STATE.get() {
+        if let Ok(mut st) = cell.lock() {
+            st.cfg = cfg;
+        }
+    }
+    if SPOT_SLOT.is_visible() {
+        SPOT_SLOT.post(WM_APP_SPOT_REDRAW);
+    }
+}
+
 pub fn hide() {
     SPOT_SLOT.set_visible(false, SW_SHOW);
 }
@@ -147,45 +165,38 @@ unsafe fn paint(hwnd: HWND, canvas: &mut LayeredCanvas) {
         return;
     };
 
-    let mon = monitor_rect_for_config(&crate::config::AppConfig::default(), false);
+    let mon = monitor_rect_for_config(&st.cfg, false);
     let wx = mon.left + ((mon.right - mon.left) - SPOT_W) / 2;
     let wy = mon.top + ((mon.bottom - mon.top) - SPOT_H) / 3;
 
     if canvas.ensure_size(SPOT_W, SPOT_H).is_err() {
         return;
     }
+    let pal = surface_palette(&st.cfg.theme, &st.cfg.glass_material);
     canvas.begin_draw();
 
-    canvas.fill_rounded_rect(4.0, 4.0, (SPOT_W - 8) as f32, (SPOT_H - 8) as f32, 22.0, Rgba::new(0.07, 0.08, 0.11, 0.94));
-    canvas.stroke_rounded_rect(4.0, 4.0, (SPOT_W - 8) as f32, (SPOT_H - 8) as f32, 22.0, 1.0, Rgba::new(1.0, 1.0, 1.0, 0.18));
+    canvas.fill_rounded_rect(4.0, 4.0, (SPOT_W - 8) as f32, (SPOT_H - 8) as f32, pal.radius_dock + 2.0, pal.bg);
+    canvas.stroke_rounded_rect(4.0, 4.0, (SPOT_W - 8) as f32, (SPOT_H - 8) as f32, pal.radius_dock + 2.0, 1.0, pal.border);
 
-    canvas.fill_rounded_rect(18.0, 18.0, (SPOT_W - 36) as f32, 46.0, 12.0, Rgba::new(1.0, 1.0, 1.0, 0.07));
+    canvas.fill_rounded_rect(18.0, 18.0, (SPOT_W - 36) as f32, 46.0, 12.0, pal.card);
     let prompt = if st.query.is_empty() {
         "Search apps or calculate (e.g. 24 * 18)..."
     } else {
         st.query.as_str()
     };
-    let p_col = if st.query.is_empty() {
-        Rgba::new(0.65, 0.72, 0.84, 0.70)
-    } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.98)
-    };
+    let p_col = if st.query.is_empty() { pal.muted } else { pal.fg };
     canvas.draw_text(prompt, 30.0, 18.0, 460.0, 46.0, 16.0, 0, -1, p_col);
 
     if let Some(ans) = &st.math_answer {
-        canvas.draw_text(ans, 480.0, 18.0, 130.0, 46.0, 16.0, 1, 1, Rgba::new(0.45, 0.82, 1.0, 0.96));
+        canvas.draw_text(ans, 480.0, 18.0, 130.0, 46.0, 16.0, 1, 1, pal.fg);
     }
 
     for (i, item) in st.results.iter().take(7).enumerate() {
         let ry = 76.0 + i as f32 * 46.0;
-        let bg = if i == st.selected {
-            Rgba::new(0.24, 0.52, 0.96, 0.36)
-        } else {
-            Rgba::new(1.0, 1.0, 1.0, 0.03)
-        };
+        let bg = if i == st.selected { pal.accent } else { pal.card };
         canvas.fill_rounded_rect(18.0, ry, (SPOT_W - 36) as f32, 40.0, 10.0, bg);
-        canvas.draw_text(&item.name, 30.0, ry + 2.0, 420.0, 22.0, 13.5, 1, -1, Rgba::new(1.0, 1.0, 1.0, 0.96));
-        canvas.draw_text(&item.kind, 460.0, ry + 2.0, 148.0, 22.0, 11.0, 0, 1, Rgba::new(0.68, 0.75, 0.88, 0.78));
+        canvas.draw_text(&item.name, 30.0, ry + 2.0, 420.0, 22.0, 13.5, 1, -1, pal.fg);
+        canvas.draw_text(&item.kind, 460.0, ry + 2.0, 148.0, 22.0, 11.0, 0, 1, pal.muted);
     }
 
     canvas.end_draw_and_present(hwnd, wx, wy);

@@ -8,6 +8,7 @@ pub struct ClockWidgetParams {
     pub align: String,
     pub size: u32,
     pub top_offset: u32,
+    pub use_12h: bool,
 }
 
 static LAST_PARAMS: OnceLock<Mutex<Option<ClockWidgetParams>>> = OnceLock::new();
@@ -28,6 +29,7 @@ pub fn sync_clock_widget(cfg: &AppConfig) {
         align: cfg.clock_align.clone(),
         size: cfg.clock_size.clamp(56, 180),
         top_offset: cfg.clock_top_offset.clamp(24, 320),
+        use_12h: cfg.use_12_hour_clock,
     };
     let lock = LAST_PARAMS.get_or_init(|| Mutex::new(None));
     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -103,7 +105,7 @@ fn spawn_or_update_clock_window(params: ClockWidgetParams) {
             }
             let (x, y) = work_area_x(&cfg.align, cfg.top_offset);
             let st = windows::Win32::System::SystemInformation::GetLocalTime();
-            let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
+            let time_str = crate::prayer::format_minutes((st.wHour as i32) * 60 + st.wMinute as i32, cfg.use_12h);
 
             canvas.begin_draw();
             if cfg.style == "glass" {

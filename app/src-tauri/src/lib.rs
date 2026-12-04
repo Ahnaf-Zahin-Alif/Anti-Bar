@@ -4,6 +4,8 @@ pub mod config;
 pub mod dock_win;
 pub mod drag_drop;
 pub mod native_ui;
+pub mod prayer;
+pub mod shelf;
 pub mod spotlight;
 pub mod system_panels;
 pub mod win_hook;
@@ -1025,9 +1027,20 @@ pub fn run() {
         use windows::core::w;
         use windows::Win32::Foundation::GetLastError;
         use windows::Win32::System::Threading::CreateMutexW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        };
         let m = CreateMutexW(None, true, w!("Local\\AntiBarSingletonMutex"));
         if GetLastError().0 == 183 {
-            // ERROR_ALREADY_EXISTS
+            // ERROR_ALREADY_EXISTS — bring existing Settings window to foreground when re-clicked
+            if settings_mode {
+                if let Ok(hwnd) = FindWindowW(None, w!("Anti-Bar Settings")) {
+                    if !hwnd.0.is_null() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                }
+            }
             return;
         }
         m
